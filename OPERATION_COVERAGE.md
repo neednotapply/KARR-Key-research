@@ -1,0 +1,942 @@
+# Operation coverage: recovered command space vs. exposed operations
+
+A cross-app audit of **which recovered device commands the KARR Key apps
+actually expose as guided operations**, and — for the ones they do not — what
+is still missing before they safely could. It exists to serve the project goal
+of surfacing every bit of original-app functionality *without* asserting
+protocol provenance the retained notes do not support.
+
+This is written findings only. It names commands and classifications; it does
+not contain payloads, keys, captures, or reconstructed source. Exact caller
+payloads live in the evidence repository (`neednotapply/KARR-Key-research`) and,
+once exposed, in the code's `source`-cited catalog actions and decoders — not
+here. As of the 2026-12-22 update below, those callers are read first-hand from
+that repo's decompiled managed assemblies rather than inferred from retained
+notes.
+
+## Sources
+
+| Source | Role in this audit |
+|---|---|
+| `shared/protocol/.../QtCommand.kt` | The recovered command space: `0..78`, `253`, `254`, `255`. |
+| `shared/protocol/.../QtCommandProfile.kt` | A-priori risk/layer classification of **every** command (exhaustive `when`, no `else`). |
+| `shared/protocol/.../RecoveredWorkflowCatalog.kt` | The curated operations the apps actually surface — caller-backed, or for payload-free reads hardware-confirmed (see the 2026-12-24 provenance update). Invariant: every visible operation sends one distinct recovered packet. |
+| `shared/protocol/.../QtResponseDecoder.kt` | The recovered response decoders (14 commands decoded to human-readable fields). |
+| `karr_*/KNOWN_DATA.md` | Per-app recovered feature lists (Customer v2.15, Dealer v3.131, Installer v1.39). |
+
+## What is exposed today
+
+The catalog surfaces **33 distinct commands** as guided operations or reads
+(authorization- and model-gated), covering the common field workflow:
+
+- **Controls:** `LOCK_DOORS`, `UNLOCK_DOORS`, `SILENT_LOCK`, `SILENT_UNLOCK`,
+  `VEHICLE_CONTROL` (trunk plus the recovered OEM-disarm / horn / park-lights /
+  OEM-trigger output tests, and experimental alarm/immobilizer-output tests),
+  `CHANGE_MODE` (Installer/Dealer/User/No-sale/BCA + valet/return), `BUMP_TEST`,
+  `REMOTE_LEARN` (start/stop), `CLEAR_REMOTES`, `CLEAR_VIOLATIONS`,
+  `RESET_TO_DEFAULT` (factory reset, installer-only, confirm-gated).
+- **Reads (19):** `READ_ALL_SETTINGS`, `READ_SPECIFIC_SETTING`, `READ_STATE`,
+  `READ_MODE`, `READ_VIN`, `READ_SERIAL`, `READ_FIRMWARE_VERSION`,
+  `READ_VIOLATIONS`, `READ_VIOLATION_INHIBIT`, `READ_VEHICLE_BATTERY_VOLTAGE`,
+  `READ_RESET_CAUSE`, `READ_IO_PROTECTION`, `GET_TILT_SENSITIVITY`,
+  `READ_REMOTES`, `CAN_FILENAME`, `CAN_FILE_VERSION`,
+  `CAN_READ_FLAG`, `CHECK_CAN_ERRORS`, `DEBUG_MESSAGE`. (`BUS_STATE` and
+  `GMLAN_TIMING_READ` were withdrawn — see the 2026-12-24 provenance update.)
+
+The raw command console additionally lists the classified commands that are
+neither guided operations nor protocol internals (the irreducible set — see the
+console-retirement updates below); this audit is about the *guided* operation
+surface, which is deliberately narrower (caller-backed or, for payload-free
+reads, hardware-confirmed — see the 2026-12-24 provenance update).
+
+## Update 2026-12-22 — evidence-repo callers decompiled first-hand
+
+The evidence-repo APKs (`FRMSWTBLEInstaller` 1.39, `FRMBLEDealerApp` 3.131,
+`QTAP` 2.15) are Xamarin/Mono: their C# logic ships AOT in `libxamarin-app.so`
+and as managed assemblies packed in a Xamarin `XABA` AssemblyStore blob. Those
+assemblies were extracted from the blob and decompiled, so send call-sites and
+response parsers are now read first-hand rather than inferred. The packet framer
+(`Generate`) was re-read in all three apps and matches
+`QtProtocolCodec.generateOriginal`/`parseOriginal` exactly, including that the
+`0xAA` start byte is excluded from the two's-complement checksum.
+
+**Caller + payload now confirmed** (ready to expose or decode; the bytes live in
+the code's `source`-cited actions and decoders, not in this doc):
+
+- **`LEARN_DOORS` (43)** — distinct installer learn steps, each a one-byte
+  selector confirmed at its own button handler (learn wired doors, learn trunk,
+  dome-light-fade confirm, dealer arm/disarm learn). The meaning is the enclosing
+  handler, **not** `EnumQTDoorId` — that door-id enum does not apply here.
+  Closes the Section B `LEARN_DOORS` item.
+- **`SNOW_MODE` (71)** — dealer "snow mode": a set call carrying a duration in
+  hours plus an empty-payload query. Closes the Section B snow-mode item.
+  `ELITE_MODE` (73) was **not** found in these three apps and stays pending.
+- **`VEHICLE_CONTROL` (24) output family** — a one-byte output selector confirmed
+  across six installer "Test &lt;output&gt;" buttons (OEM disarm, horn, immobilizer,
+  park lights, OEM trigger, trunk pop) and the customer trunk-pop button; widens
+  the currently-experimental alarm/immobilizer tests into the full recovered
+  named-output set.
+- **`CHANGE_MODE` (5)**, **`BUMP_TEST` (48)**, **`REMOTE_TEST_MODE` (58)**,
+  **`REMOTE_LEARN` (53)**, **`RESET_TO_DEFAULT` (23)** — each a fixed one-byte or
+  empty payload confirmed at a user-facing control.
+
+**Response layouts now recovered** (decoder candidates):
+
+- **`READ_STATE` (33)** — the dealer parses a 23-byte variant whose trailing
+  bytes carry a little-endian GPS position (scaled latitude/longitude) alongside
+  the door/ignition/armed bit flags. Backing for a "vehicle position" surface.
+- **`CHECK_CAN_ERRORS` (42)** — four independent bus-health flag bytes (bus-off,
+  RX-passive, TX-passive, transmit-error).
+- **`CAN_READ_FLAG` (19)** — a single flag byte.
+- **`READ_REMOTES` (57)** — eight fixed-size 5-byte remote records.
+- **`VEHICLE_EVENT` (13)** — an unsolicited push: byte 0 is an `EnumQTInputs`
+  event source (ignition, doors, arm/disarm, bump, valet, …), with an
+  event-specific second byte (e.g. ignition on/off).
+
+**Confirmed, deliberately still out of scope:** **`SET_SECURE_KEY` (78)** sends
+the unit's stored encryption key (Base64-decoded) right after `AuthSuccess` when
+encrypted mode is off — key material; it stays out of the guided surface and the
+console, as Section C already holds. `WRITE_VIOLATION_INHIBIT` (41, a per-door
+inhibit bitmask) and `WRITE_VIN` (36, a UTF-8 VIN string) now have confirmed
+payload shapes but remain Section C writes — exposable only as a separately
+reviewed, confirm-gated decision.
+
+**Still no caller found** in these three apps (stay pending, not exposed):
+`ELITE_MODE` (73), `SET_TILT_SENSITIVITY` (49), `SET_MOVEMENT_SENSITIVITY` (76),
+`GET_MOVEMENT_SENSITIVITY` (77), `SECURE_ARM` (68), `SECURE_DISARM` (69),
+`DOOR_CHANGE` (51), `READ_GPIO` (9), `READ_MODE_HISTORY` (70).
+
+## Update 2026-12-22 — complete send-side inventory
+
+Every command the apps transmit goes through a single primitive,
+`TransparentData.Send(EnumQTCommand, payload)`. The installer (103 sites) and
+customer (31 sites) call it with **literal** enum members, so enumerating those
+call sites yields the authoritative client send surface; the dealer app routes
+the same primitive through a variable, so its sends mirror commands already
+covered rather than adding new literal ones. Cross-referencing that surface
+against the catalog leaves only two payload-free, caller-confirmed commands that
+were still console-only:
+
+- **`RESET_TO_DEFAULT` (23)** — now exposed as the confirm-gated installer
+  "Reset unit to factory defaults" operation (see *What is exposed*). One fewer
+  console-only command that needed hand-typed hex.
+- **`DISCONNECT_BT`** — sent by the apps only as protocol teardown immediately
+  before dropping the BLE link, never as an operator action; it stays a
+  transport internal (Section C), and its empty payload already needs no hex.
+
+`WRITE_VIOLATION_INHIBIT` (41) was the one remaining send whose payload the
+console still filled by hand. Its payload is fully recovered — a 16-bit
+little-endian bitfield with one bit per alarm input (shock, hood, trunk, the
+four doors, tilt), the drivers-door bit differing between QT6 CAN and every
+other model — read first-hand from the customer app's
+`ViolationViewModel.UpdateInhibit` reader and `GetInhibit` writer, which agree.
+That bit map now lives in one shared `ViolationInhibit` model used by both the
+read decoder and a new write surface: the console's `WRITE_VIOLATION_INHIBIT`
+row offers a named, model-aware toggle chip per input and fills the two-byte
+mask in, so the command no longer needs hand-typed hex. It mirrors the recovered
+customer app, whose own inhibit screen is a column of per-input switches
+(`swcInhibitDoorDriver`, `swcInhibitTrunk`, `swcInhibitHood`, …) over a
+load → toggle → write flow.
+
+This inventory also corroborates the callerless-reads finding from the read
+side: `SET_TILT_SENSITIVITY` (49), `SET_MOVEMENT_SENSITIVITY` (76),
+`SECURE_ARM` (68), `SECURE_DISARM` (69) and `DOOR_CHANGE` (51) appear at **no**
+`TransparentData.Send` site — enum-only, so they stay unexposed by evidence.
+
+## Update 2026-12-23 — snow mode no-hex editor; send surface exhausted in both dispatch forms
+
+**`SNOW_MODE` (71) is now a no-hex console editor.** Its sends are recovered
+byte-exact from the dealer app (`FRMBLEDealerApp` 3.131): `UpdateSnowMode` sends
+one byte of duration in hours (only when hours > 0), and `GetSnowMode` sends an
+empty-payload query. The console's `SNOW_MODE` row now offers a numeric
+"Duration (hours, 1–255)" field that fills the one-byte payload and a "Query
+current" button that sends the empty query, so the command no longer needs
+hand-typed hex. A shared, unit-tested `SnowMode` model holds the one-byte
+encoding. The query *response* is deliberately **not** decoded: the dealer reads
+snow-mode state from the BLE advertisement record, not from a command-71 reply,
+so no 71 response layout is recovered. This makes `SNOW_MODE` the second former
+hex-only console command (after `WRITE_VIOLATION_INHIBIT`) given a named no-hex
+surface.
+
+**The send-side inventory is now complete in both dispatch forms.** The dealer
+app does not call `Send` with literal enum members the way the installer and
+customer apps do — it dispatches through numeric casts, `Send((EnumQtCommand)N,
+…)`. An exhaustive sweep of every such cast site yields opcodes
+`5, 7, 11, 12, 15, 25–28, 30, 33, 34, 44, 45, 53, 56, 71, 78, 254` — all already
+exposed as operations/reads (`CHANGE_MODE`, `LOCK`/`UNLOCK_DOORS`, `READ_*`,
+`REMOTE_LEARN`, `CLEAR_REMOTES`, `SNOW_MODE`) or intentionally out of scope
+(CAN-file/bootloader `7`/`25–28`, auth `15`, `DISCONNECT_BT` `45`,
+`SET_SECURE_KEY` `78`, `NONE` marker). No new exposable command hides behind the
+cast dispatch.
+
+A targeted sweep for the still-pending opcodes — `READ_GPIO` (9),
+`SET_TILT_SENSITIVITY` (49), `DOOR_CHANGE` (51), `SECURE_ARM` (68),
+`SECURE_DISARM` (69), `READ_MODE_HISTORY` (70), `ELITE_MODE` (73),
+`SET_MOVEMENT_SENSITIVITY` (76), `GET_MOVEMENT_SENSITIVITY` (77) — finds **no
+caller in either dispatch form across any of the three apps** (no literal member,
+no numeric cast). They were "pending, caller not yet found"; they are now
+**confirmed callerless by evidence** and cannot be exposed without inventing a
+payload, which the closing rule forbids. The send surface is therefore provably
+exhausted: every command any app actually transmits is exposed, decoded, or
+given a named no-hex surface, except those deliberately held out of scope.
+
+## The gap
+
+Commands that are classified in `QtCommandProfile` and, per the per-app
+`KNOWN_DATA.md`, correspond to **real original-app features**, but are not yet
+exposed as guided operations. Grouped by what is still needed. None is a code
+defect — each is an intentional omission pending evidence, recorded here so the
+decision is visible rather than forgotten.
+
+> Several items below are now caller-confirmed — see the **2026-12-22 update**
+> above. `LEARN_DOORS` and `SNOW_MODE` are closed; the rest stay pending because
+> no caller was found in the three decompiled apps.
+
+### A. Safe reads — low risk, likely empty payload, strong candidates
+
+| Command | Classified | Why it is a candidate | What's needed |
+|---|---|---|---|
+| `GET_MOVEMENT_SENSITIVITY` (77) | Safe read, CORE | Exact symmetric pair of the **exposed** `GET_TILT_SENSITIVITY` (49→50/77 are the tilt+movement sensitivity controls Customer/Dealer expose); same empty-payload read shape. Its absence while tilt is present reads as an asymmetry, not a decision. | Confirm a recovered caller issues it (the catalog's read bar is "a shared recovered BLE caller reads it"). |
+| `READ_MODE_HISTORY` (70) | Safe read, CORE | Dealer KNOWN_DATA lists **"statistics"** and mode history as a dealer surface; this is the plausible backing read. | Confirm caller + response layout before decoding (today it would show raw bytes). |
+| `READ_GPIO` (9) | Safe read, CORE | Pairs with the exposed `READ_IO_PROTECTION`; raw IO-pin state read. | Confirm caller; define whether a pin-select payload is required. |
+
+`READ_REGISTER` (72) is **not** grouped here despite being a read: it takes a
+raw register-address payload, so it is a targeted diagnostic, not a safe
+fire-and-read.
+
+### B. Reversible state changes — research-confirmed features, payload unknown
+
+| Command | Classified | Original-app feature (KNOWN_DATA) | What's needed |
+|---|---|---|---|
+| `ELITE_MODE` (73) | State change, CORE | Dealer **"tent / snow modes"** | Caller + payload. `SNOW_MODE` (71) is now **exposed** as a no-hex console editor (see the 2026-12-23 update); `ELITE_MODE` has no caller in any of the three apps and stays pending. |
+| `LOW_POWER_OR_REPAIR_MODE` (46) | State change, CORE | Customer **"repair mode"** / local diagnostic | Caller + payload; define the reversible transition and its confirm-read. |
+| `SECURE_ARM` (68), `SECURE_DISARM` (69) | State change, CORE | Customer arm/disarm family (distinct from `LOCK`/`UNLOCK`/`SILENT_*`) | Caller + payload; clarify how they differ from the exposed arm/disarm controls so two near-identical operations are not shown without cause. |
+| `SET_TILT_SENSITIVITY` (49), `SET_MOVEMENT_SENSITIVITY` (76) | State change, CORE | Sensitivity configuration (the write side of the reads above) | The value-byte range/encoding from the recovered caller. |
+| `LEARN_DOORS` (43), `DOOR_CHANGE` (51) | State change, CAN bus | Installer door-learn routine | Caller + the multi-step learn sequence; CAN-fitted units only. |
+
+### C. Intentionally out of scope (not gaps to close casually)
+
+Left out on purpose; exposing any of these is a deliberate, separately-reviewed
+decision, not parity work:
+
+- **Destructive / provisioning:** `WRITE_SPECIFIC_SETTING`, `WRITE_VIN`,
+  `RESET_UNIT`, `SET_SECURE_KEY`, `CONFIGURE_GPIO`. (`RESET_TO_DEFAULT` was in
+  this group; it is now exposed as a
+  confirm-gated installer operation — payload-free with a confirmed caller,
+  structurally the same as the already-exposed `CLEAR_REMOTES`, unlike the
+  dynamic-payload writes beside it. `WRITE_VIOLATION_INHIBIT` stays off the
+  guided-operation surface, but is no longer hex-only: the console now builds its
+  two-byte mask from named, model-aware per-input toggles — see the send-side
+  inventory update. `WRITE_ALL_SETTINGS` likewise left this group on 2026-12-23:
+  its recovered customer-app caller is now a no-hex settings editor — see the
+  update below. `WRITE_SPECIFIC_SETTING` (4) stays out: the customer app has no
+  sender for it, so the whole-blob `WRITE_ALL_SETTINGS` is the recovered write
+  path.)
+- **CAN file transfer / bootloader:** `START_CAN_FILE_DOWNLOAD`,
+  `CAN_FILE_CHUNK`, `CAN_FILE_DOWNLOAD_COMPLETE`, `CAN_BAUD_FILE`,
+  `CAN_LEARN_MODE`, `CAN_FILE_DELETE`, `BOOTLOAD_*`. Installer KNOWN_DATA is
+  explicit that these need signed artifacts, hash/compatibility checks, power
+  preconditions, serialized acknowledged chunks, and protocol-safe
+  cancellation — a workstream, not an operation.
+- **`ALARM_TRIGGER` (75):** sounds the siren; already reachable (confirm-gated)
+  in the console, and the recovered *customer*-facing path to it is the
+  `VEHICLE_CONTROL` alarm-output selector already exposed as an experimental
+  test, not a bare `ALARM_TRIGGER`.
+- **Auth/transport/markers:** `REQUEST_AUTH`, `PROVIDE_AUTH`, `DISCONNECT_BT`,
+  `VEHICLE_EVENT`, and all unit-emitted `*_READY`/`*_LEARNT`/`ACK_*` response
+  codes are protocol internals, not operator actions.
+
+## Decoder coverage (secondary gap)
+
+`QtResponseDecoder` decodes **13** commands to fields: the nine device reads
+(`READ_ALL_SETTINGS`, `READ_SPECIFIC_SETTING`, `READ_STATE`, `READ_MODE`,
+`READ_VIN`, `READ_VIOLATIONS`, `READ_VIOLATION_INHIBIT`,
+`READ_FIRMWARE_VERSION`, `READ_VEHICLE_BATTERY_VOLTAGE`) plus `CHECK_CAN_ERRORS`
+(four bus-health flag bytes), `CAN_READ_FLAG` (a single status byte),
+`READ_REMOTES` (eight 5-byte records, each a little-endian serial plus active
+and battery-low flags), and the unsolicited `VEHICLE_EVENT` push (event-source
+byte plus per-source detail: ignition, doors, bump, valet, arm/disarm, bus
+state). The CAN, remotes and event layouts were all confirmed first-hand in the
+recovered handlers — `VEHICLE_EVENT` in the installer's `HandleVehicleEvents`
+dispatcher, with its framing (`Data[0]` source, ignition `Data[1]` state)
+corroborated in the customer app. Because `VEHICLE_EVENT` is an unsolicited
+push, it is now surfaced end to end: a shared `vehicleEvents` observer filters
+the live notification stream and both apps show a "Recent vehicle events" feed
+on the dashboard. `READ_STATE`'s GPS position is already decoded.
+
+The remaining exposed reads shown raw (`READ_SERIAL`, `READ_RESET_CAUSE`,
+`READ_IO_PROTECTION`, `GET_TILT_SENSITIVITY`, `CAN_FILENAME`, `CAN_FILE_VERSION`)
+stay raw by evidence, not omission: a
+first-hand sweep of all three decompiled apps (2026-12-22) found them
+**enum-only** — no caller sends or parses them — as are `READ_GPIO` (9),
+`CONFIGURE_GPIO` (10) and `DOOR_CHANGE` (51). With no recovered caller a decoder
+would have to invent a byte layout, which the closing rule below forbids. Every
+read that *does* have a recovered caller is now decoded.
+
+The M5Stick firmware now mirrors **7 of the 9**
+(`decodeModeResponse`/`State`/`Battery`/`Firmware`/`Violations`, plus
+`decodeViolationInhibit` and `decodeSettings`, added for the firmware's
+`READ_VIOLATION_INHIBIT` (opcode 40) and `READ_ALL_SETTINGS` (opcode 1) reads).
+The two not ported as structured decoders are `decodeVin` and
+`decodeSpecificSetting`, but neither is a meaningful gap: the firmware already
+surfaces VIN as ASCII plus its own offline make/model/year decode (Kotlin's
+`decodeVin` leans on the online NHTSA vPIC service the device cannot reach), and
+`READ_SPECIFIC_SETTING` is selector-driven — a poor fit for the two-button UI,
+where `READ_ALL_SETTINGS` already shows the same data. Firmware decoder parity
+is thus effectively complete for this device's purpose.
+
+## Rule for closing any Section-A/B item
+
+Expose it only when a recovered caller for that command is confirmed in the
+evidence archive and its payload is known; cite that caller in the action's
+`source`, add the operation to `RecoveredWorkflowCatalog`, and — where a
+response layout is recovered — add a `QtResponseDecoder` case. Do **not**
+expose on symmetry or naming alone: a classified command name is not a caller,
+the same way a stripped native function is left honestly auto-named rather than
+guessed.
+
+## Update 2026-12-23 — full enum-inventory cross-check (customer app)
+
+An independent re-extraction of `QTAP` 2.15 reconfirmed the command and
+setting-value coverage from the primary artifact. `QTAP.dll` was unpacked from
+the v2.15 `XABA` AssemblyStore blob in-session (pure-Python LZ4) and all 42
+managed enums were read via a direct ECMA-335 metadata parse. The parse is
+ground-truth-anchored: `EnumQTCommand` yields `RequestAuth`=14, `ProvideAuth`=15,
+`AuthSuccess`=16, `Read_Mode`=34, and `EnumQTInputs` is a contiguous 0..17 — all
+matching the retained notes and the shipped decoders.
+
+- **Command space.** The customer app's `EnumQTCommand` is `0..63`, `67`,
+  `253..255` — a strict subset of `QtCommand.kt` (`0..78`, `253..255`). No
+  customer opcode is unmapped; `64..66` and `68..78` are the dealer/installer
+  commands carried from `FRMBLEDealerApp`/`FRMSWTBLEInstaller`. Coverage is
+  reconfirmed complete, not merely asserted.
+- **Setting values.** The recovered `EnumQtParameter*` value sets match
+  `QtResponseDecoder`'s `choice(...)` labels one-for-one, in ordinal order:
+  LockDuration (3.5 s / short / double), ShortLockTime (600 / 400 / 800 ms),
+  ChirpDuration (35 / 14 / 55 ms), ArmDisarmSensitivity (1.5 / 3 / 4.5 / 6),
+  DealerArmType (passive after doors / after timer), ArmingTrigger (active low /
+  high), Inhibit (automatic / active ground), AlarmColour (green / blue / red),
+  Trigger (positive / negative), ShockLevel (0..15). The no-hex setting labels
+  are therefore byte-accurate to the app's own enums, confirmed independently of
+  the retained notes.
+- **Inputs / outputs / modes.** `EnumQTInputs` (0..17) are all named by the
+  event decoder. `EnumQTOutputs` has 11 ordinals, but only those with a recovered
+  `VEHICLE_CONTROL` per-output test caller are exposed (OEM-disarm 0, horn 1,
+  park-lights 3, OEM-trigger 4, alarm 7); the rest stay unexposed by the closing
+  rule, not by oversight. `EnumQTMode` (0..7:
+  Installer/Dealer/User/No-sale/BCA/Valet/Bootload/Unconfigured) is fully covered.
+
+No new command, decoder, or operation is unlocked by this pass: every enum value
+with a recovered caller is already surfaced, and enum names alone do not satisfy
+the closing rule above. The value is the independent, primary-source
+confirmation that the exposed surface is complete and the setting labels exact.
+
+## Update 2026-12-23 — settings-write path recovered (customer app)
+
+The customer app's own "Save settings" path was recovered first-hand from `QTAP`
+2.15 (`QTAP.SettingsUnit.FullSettings`), decompiled with ILSpy from the in-hand
+managed assembly. It sends **`WRITE_ALL_SETTINGS` (3)**, not
+`WRITE_SPECIFIC_SETTING` (4): `TransparentData.Send(Write_all_settings,
+FullSettings.GetBytes())`. `GetBytes{CAN,Blue,Green,Red,DR}` give the exact
+per-model settings blob (22 bytes; 23 on Blue with the trailing park-light byte),
+each field a recovered `EnumQtParameter*`/`EnumQt*` value at a fixed offset, with
+offsets a model does not use written as 0. The matching `Parse*` readers confirm
+our shipped `QtResponseDecoder` settings offsets byte-for-byte. The customer app
+has **no sender** for `WRITE_SPECIFIC_SETTING` (4) — it appears only as a case in
+the message dispatcher — so the customer-facing write surface is the whole-blob
+write, not per-setting writes.
+
+This closes the provenance gap for a no-hex settings editor: the write caller and
+its payload are confirmed from a recovered, customer-facing caller. It is exposed
+the same way `WRITE_VIOLATION_INHIBIT` is — a **no-hex editor, not a one-tap
+operation** — that reads the current blob, offers named per-field choices (the
+same value sets the decoder already names), and writes the edited blob back with
+`WRITE_ALL_SETTINGS`, key- and confirm-gated. The recovered byte layout lives in
+the code's `source`-cited `QtUnitSettings` model, not in this doc.
+
+## Update 2026-12-23 — console made no-hex-first; CAN read-flag request byte clarified
+
+**The command console now defaults to its recovered no-hex controls, with raw hex
+behind an "Advanced" disclosure.** No new caller was recovered for this; it is a
+presentation change over the payloads already confirmed above. For any command that
+has a no-hex control — the `WRITE_VIOLATION_INHIBIT` toggle chips, the `SNOW_MODE`
+duration field, or a recovered preset list (`REMOTE_TEST_MODE`,
+`READ_SPECIFIC_SETTING`, and any Operations-derived preset) — the raw "Payload (hex)"
+field is hidden by default behind an "Edit raw payload (advanced)" toggle, and the
+recovered preset chips now show which value is active. Commands with no recovered
+control still show the hex field by default, so nothing is hidden that has no no-hex
+alternative, and no payload is invented. This advances the "users should not
+hand-type hex" goal across the whole recovered surface at once rather than one
+command at a time.
+
+**`CAN_READ_FLAG` (19) request carries an ignored placeholder byte.** The customer
+app issues the read as `TransparentData.Send(CAN_ReadFlag, new byte[1] { 0 })`
+(`QTAP StartPage.UpdateDisplay`, gated to QT6 CAN v≥42 / DR1 CAN). Our app sends the
+same command payload-free, and that was confirmed working on real hardware (a DR1 CAN
+unit, User mode). The leading `0x00` is therefore a placeholder the firmware ignores,
+not a selector — recorded here so the empty-payload send is not later mistaken for a
+defect and "corrected" to match the decompiled byte.
+
+## Update 2026-12-23 — customer-app UX gap analysis (commands covered; gaps are surfacing)
+
+A feature-level gap analysis of the decompiled customer app (QTAP) against our app, then
+verified against primary sources, confirms the **command surface is effectively complete**:
+every user-facing BLE action in QTAP maps to an operation we already expose. The remaining
+differences are **how recovered data is surfaced** (a live status view, push announcements)
+and **app-side conveniences** — not unrecovered protocol. All items below rest on confirmed
+customer-app callers; nothing is inferred by symmetry.
+
+**Read_Mode status decode** (`StartPage.UpdateDisplay`, ~lines 354-358):
+`mode = Data[0] & 7`; `armed = ((Data[0] & 8) >> 3) | ((Data[0] & 0x80) >> 7)` — armed on
+**bit 3 OR bit 7**; `UnitType.Update(Data[1], Data[2])` → type = `Data[1] & 0xF`, hardware rev =
+`(Data[1] >> 4) + 1`, firmware = `Data[2]`. Battery is a **separate** command 44 response
+(~lines 457-458): `ToUInt16(Data,0) / 1000.0` V. QTAP re-reads `Read_Mode` every 10 s while the
+start page is visible (not battery). → **App fix already landed:** our `decodeMode` tested bit 3
+only and was corrected to bit 3 OR bit 7 (mask `0x88`, commit `5e8e300`); a unit arming via the
+high bit had been mis-read as disarmed, which would also have tripped a false arm-confirm mismatch.
+Live-status surfacing (typed battery/version fields + a status card) is queued; any periodic poll
+must be serialized against user commands (the command exchange has no mutex).
+
+**Remote_Learnt (54) push** (`StartPage.UpdateDisplay`, ~lines 640-643): QTAP shows
+`"Remote Learned " + BitConverter.ToString(message.Data)` — it hex-dumps the **entire** payload,
+checks no length and parses no field. No other handler exists in the customer app. → Provenance
+limit: we may announce that a remote was learned and show the raw payload **labelled undecoded**;
+the fob-ID byte layout/length is **not established**, so it must not be called a serial/fob ID or
+matched to the 5-byte `READ_REMOTES` records.
+
+**CAN_ReadFlag (19) button gating** (`StartPage.LoadButtons`, ~lines 1802-1851; query at ~374-376):
+QTAP queries the flag only on the first mode read, for QT6 CAN v≥42 or DR1 CAN, then **hides
+lock/unlock/silent-lock/silent-unlock when the returned byte is non-zero** (and, for Ford QT6 CAN,
+hides them until any flag arrives). The hide branch has no model/version guard of its own, and the
+flag's **meaning is not established** in the source. → We will surface a **non-hiding hint** only,
+never hard-hide controls; the payload-free query is already hardware-confirmed on DR1 (see prior
+update). QTAP's Ford default-hide is not reproduced.
+
+**Violation-inhibit bit map** (`ViolationViewModel.cs`, ~lines 258-313), matches our
+`ViolationInhibit.kt`: bit 0 shock, 1 driver/all doors (non-CAN), 2 hood, 3 trunk, 4 driver door
+(QT6 CAN), 5 front-passenger, 6 rear-driver, 7 rear-passenger, 8 tilt. QTAP's Settings screen sends
+`Write_all_settings`, waits ~150 ms, then `WriteInhibit()` (`Settings.cs:115, 221-238`). **Quirk not
+to copy:** `Settings.cs:763` force-sets the tilt bit on load. → Queued app work: inhibit switches in
+the unit-settings editor with current-mask pre-load and unknown/hidden-bit preservation (our no-hex
+inhibit control currently lives only in the console and does not pre-load the mask, so a partial
+selection clears the others).
+
+**Out of scope / needs-RE:** scan-list battery from the BLE advertisement (`App.DeviceDiscovered`
+reads `byte5 × 60 / 1000`) is **needs-RE** — the advertisement record must be confirmed on hardware.
+Trips, logs, geofences, speed/push/SMS/email alerts, account/login, and server messaging
+(request-position, remote lock/unlock, immobilizer on/off) are **server-side** in QTAP with no BLE
+bytes, so they stay out of our Bluetooth-only scope.
+
+## Update 2026-12-23 — inhibit writer builds the mask fresh; no-hex "Disable triggers" editor shipped
+
+First-hand re-read of the customer app's inhibit **writer** (`ViolationViewModel.cs`): `WriteInhibit()`
+(~line 320) sends `TransparentData.Send(Write_Violation_Inhibit, BitConverter.GetBytes(GetInhibit()))`,
+and `GetInhibit()` (~line 277) builds its `ushort` from `num = 0`, OR-ing in only the eight named input
+flags (`if (DriversDoor) …`, etc.). So the writer **builds the mask fresh and never preserves unmapped
+(unknown) bits** — every `Write_Violation_Inhibit` the customer app sends has all non-named bits cleared.
+This **corrects** the earlier queued-work note that assumed a write should *preserve* unknown/hidden bits:
+the faithful behaviour is the opposite, and it is exactly our existing `ViolationInhibit.payloadOf`
+(mask built from the selected inputs, unmapped = 0). The `UpdateInhibit`/`GetInhibit` pair still agree on
+the bit map; this only concerns what the writer does with bits outside that map.
+
+**Shipped (commit `5caa330`): a no-hex "Disable triggers" editor.** Rather than fold inhibits into the
+settings editor (which would force a two-write `Write_all_settings` → ~150 ms → `WriteInhibit` sequence
+the executor is not built for), inhibits get their **own single-command editor**, since
+`Write_Violation_Inhibit` is independent of `Write_all_settings`. It mirrors the settings editor: a switch
+per input, model-aware labels, its own Review-&-write confirmation, and one `Write_Violation_Inhibit` via
+`payloadOf(selected)`. When a read shows unmapped bits, the editor cautions that writing will clear them —
+the same as the customer app. The raw command console keeps its expert chips and gains a matching
+"replaces the ENTIRE mask" caution. The editable mask is captured together with the address of the unit
+that answered the read (bound like `readUnitAddress`) and used only while that address stays connected, so
+one unit's mask can never seed a write to another. We did **not** copy QTAP's `Settings.cs:763`
+force-tilt-on-load quirk. Reviewed adversarially on two lenses (write-path/provenance and Compose
+state/cross-unit safety) before landing.
+
+## Update 2026-12-23 — live status seeded from the handshake; decoder count now 14; "where I parked" provenance
+
+**Live unit status seeded from the handshake and kept current (commit `ba8755c`).** The dashboard
+status card no longer waits for the first user-run read: armed state and unit version are taken from
+the connect handshake's `READ_MODE` and shown immediately, then kept in step with every later
+`READ_MODE` (the passive heartbeats and the post-command mode re-read the controller already folds
+into connection state). The armed decode is re-confirmed first-hand against the customer app —
+`StartPage.cs:358` computes `Armed = ((Data[0] & 8) >> 3) | ((Data[0] & 0x80) >> 7)` (bit 3 OR
+bit 7), the same mask the shared decoder uses; version is `Data[2]` and type/hardware `Data[1]`
+(`UnitTypeQT.Update(Data[1], Data[2])`). No new protocol surface — the handshake already carried
+these bytes; the change only stops discarding them. An independent review caught that seeding once
+would let the card show a stale armed state after a later heartbeat refreshed the connection, so the
+card tracks the live value, not a connect-time snapshot.
+
+**Decoder count is now 14.** The "Decoder coverage" section above enumerates thirteen; the
+fourteenth is the unsolicited `REMOTE_LEARNT` push (commit `1bf96c3`), decoded as an announce plus
+the raw payload labelled undecoded — the fob-id layout is not established, so it is never read as a
+serial or matched to `READ_REMOTES` records — and surfaced in the dashboard feed, which was
+broadened from `VEHICLE_EVENT` alone and relabelled "Recent vehicle events" → "Recent unit events"
+to fit both pushes. A spot re-audit of the event/state/violation decoders confirms each renders
+every field it carries as a recovered-enum label (ignition, door id/state, bump kind, valet,
+trigger source, arm/disarm inhibits, battery, GPS position) — no command with a recovered caller is
+left as raw hex on the response card. The reads still shown raw remain the enum-only ones with no
+caller, unchanged.
+
+**Unit-reported GPS is already surfaced; QTAP's phone-location "where I parked" is a distinct,
+server-bound feature we do not reproduce.** `READ_STATE`'s extended layout carries the *unit's own*
+GPS, already decoded (`decodeVehiclePosition`) and plotted on the Map ("jump to reported").
+Separately, QTAP's "store lock location" is the *phone's* GPS, captured on a lock via
+`CrossGeolocator` (`StartPage.cs:333-336`; prompt "Please enable your gps to allow the app to store
+lock location") and uploaded to QTAP's **server** through account-tied models — `LocationSave`
+(`AccountVehicleId` + `SerialNo` + lat/lon + message) and `RequestLocation` (`accountvehicleid` +
+`messagetype` + lat/lon + battery) — then shown via a "Last Location" button. We reproduce neither
+the server upload nor the account. An on-device "where I parked" — store the phone fix locally on a
+confirmed lock, show it on the Map, include it in "Clear map history" — remains the one customer-app
+convenience not yet built. It is gated on the owner's privacy decisions, chiefly an "own / favourite
+vehicle" gate: the app can connect to units that are not the user's, and must never store a
+bystander's location. Recorded here as build-ready provenance; not built.
+
+## Update 2026-12-23 — door-learn promoted to a guided no-hex operation
+
+**`LEARN_DOORS` (43) is now four guided operations, not console presets.** The installer
+door-learn routine — the four learn steps closed in the 2026-12-22 update (wired doors, trunk,
+dome-light-fade confirm, dealer arm/disarm) — is now surfaced as four guided, no-hex operations
+in the installer fitment catalog, driven like the other guided installer tests rather than
+hand-picked from the advanced console. Because the console lists only commands that are not
+already Operations, the old console preset was removed, so `LEARN_DOORS` now has exactly one
+surface. No new caller and no new step: the same four recovered selectors, nothing invented. This
+was a pure UX/surface change over already-confirmed payloads — a workflow that existed only as raw
+console chips becoming a guided operation — found by auditing the recovered installer workflows
+against our guided-operation catalog rather than our command coverage (which was already complete).
+
+**Gating recorded, so the restrictions read as decisions and not omissions.** Three bounds sit on
+top of the confirmed caller and payload:
+- *CAN-fitted models only* (QT6 CAN, DR1 CAN). `LEARN_DOORS` is a CAN-bus command and the
+  Section-B note already read "CAN-fitted units only"; the other models have no CAN interface to
+  learn doors over.
+- *Installer mode only*, matching the bump test. Door-learn is a commissioning write issued from
+  the installer app's fitment buttons, so it is gated to Installer mode; the app's implicit
+  mode-driver then drives the unit to Installer mode (which authenticates with the dealer key)
+  before sending, rather than letting a learn write go out in User mode under a customer key. This
+  mode gate is an inference from the installer-app commissioning context — the original installer
+  binaries are no longer on hand to re-confirm the exact live mode — taken as the conservative,
+  consistent choice (its peer installer hardware routine, the bump test, is gated the same way). It
+  narrows nothing that works: the mode-driver supplies the mode whenever the operator holds the
+  dealer key.
+- *Excluded from unattended auto-connect sweeps.* Each selector is one step of a
+  physically-interactive, per-unit calibration (open a door, learn it, read back the result), not a
+  fleet action; broadcasting one fragment out of order and out of physical context is meaningless,
+  so it joins the existing per-unit sweep exclusions. A test pins this so the exclusion can never be
+  dropped silently.
+
+Confirmation is left one-tap: it is derived from the command classification (destructive /
+experimental / arming) and `LEARN_DOORS` is a reversible state change, so a forced dialog would be
+inconsistent with its peers (clear-violations, the installer output tests). The blast radius is
+bounded instead by the installer role, the CAN-fitted and Installer-mode gates, the sweep
+exclusion, and the per-unit provisioned-key handshake (no bundled universal credentials).
+
+## Update 2026-12-23 — UX-parity audit of the non-protocol surface; favorite-vehicle added
+
+The protocol-coverage work above is complete, so this pass looked past the protocol at the
+customer app's (QTAP) **non-protocol, user-facing surface** — the scan/connect flow, in-app
+messaging and popups, the diagnostic screen, error-code wording, help/instructions, and the menu
+pages — to find conveniences our apps had not mirrored. Method: parallel readers over the
+decompiled page, view-model and service classes (`BluetoothScan`, `BleBond`, the message/toast
+helpers, `DiagnosticMode` and its message models, the error enums, `KarrHelp`, `Instructions`,
+the menu pages), each extracting only what the *user* sees and does, flagged for whether it leans
+on the QTAP account/server.
+
+**Conclusion: the non-protocol UX is overwhelmingly server/account-bound**, and that part is out
+of scope by design (we run no server and hold no accounts): the command-delivery messages
+("delivered -- 1-5 minutes to process", "the server responded ..."), the diagnostic screen (a
+server-supplied code->message pass/fail catalog), account-filtered help, and login/logout. The
+remainder is either already mirrored (our non-blocking Snackbar feedback vs. their toasts; the
+scan and Bluetooth-off prompts) or an anti-pattern not worth copying (navigation handlers that
+silently swallow exceptions).
+
+**The one genuine, in-scope gap was the "favorite vehicle."** QTAP remembers a single favorite
+unit and leans on it in the scan flow ("SEARCHING FOR FAVORITE" / "CONNECTING TO FAVORITE" /
+"Favorite not in range"). Our apps had no favorite / saved / preferred-unit concept at all. This
+is a pure usability feature over no new protocol, now added to both apps this session: persist
+one chosen unit by BLE address, star it on its scan card, and pin it to the top of the list
+(auto-connect-to-favorite deliberately deferred to a follow-up). Because our app can connect to
+units that are **not** the user's, the favorite is also the prerequisite for an on-device "where
+I parked" (the phone-GPS-on-lock convenience noted in the prior update): a parking memory must be
+limited to a unit the user has marked as their own, or it could store a bystander's location.
+
+Not pursued: QTAP's phone-location-on-lock upload to its server (we store nothing server-side);
+the server diagnostic-message catalog; account / login and help filtering.
+
+## Update 2026-12-23 — no-hex closure verified against QTAP's actual send sites
+
+The recurring goal — a user should never have to type raw hex — is now verified from primary
+sources rather than inferred from coverage. A pass over the customer app (QTAP) enumerated every
+command it actually SENDS: `TransparentData.Send(EnumQTCommand, byte[])` (TransparentData.cs:430)
+→ `QT_Protocol.Generate` → the single BLE write at `TransparentDataCharacteristic.WriteAsync`
+(TransparentData.cs:134). Seventeen commands reach a send site, each with a literal enum value, so
+the list is complete for this decompile. Cross-referenced by numeric code against the guided
+operations (RecoveredWorkflowCatalog) and the console presets (researchedConsolePayloads), every
+one is reachable WITHOUT hex:
+
+- **13 guided no-hex operations:** read-all-settings (1), change-mode 01-05 (5), lock-doors (11),
+  unlock-doors (12), can-read-flag (19), vehicle-control 0x0A (24), read-violations (31),
+  clear-violations (32), read-mode (34), silent-lock (37), silent-unlock (38),
+  read-violation-inhibit (40), read-vehicle-battery-voltage (44), remote-learn 00/01 (53).
+- **2 dynamic-payload writes driven by no-hex editors:** Write_all_settings (3) via
+  `UnitSettingsEditor`; Write_Violation_Inhibit (41) via `InhibitEditor` (plus console toggle
+  chips). A user never hand-builds the settings blob or the 2-byte inhibit mask.
+- **1 automatic:** ProvideAuth (15) is sent by the authentication handshake; no user action.
+
+All 17 exist in our `QtCommand` enum. So the console's raw-hex field is now purely an expert escape
+hatch: it carries only commands QTAP never sends a user — parked/dangerous/out-of-scope codes with
+no recovered user-facing caller (secure-key, VIN, elite-mode, door-change, CAN/bootload transfers,
+debug and unit-emitted marker codes). The last researched console preset, Remote_Test_Mode (58), is
+confirmed defined-but-never-sent by QTAP (EnumQTCommand.cs:63 only; its Start/Stop payloads were
+recovered from the dealer/installer APKs, no longer on hand), so it stays a preset rather than a
+guided operation whose role and gating we could no longer source faithfully.
+
+Two differences surfaced by the same pass, under verification next (NOT hex gaps):
+1. **Read framing.** QTAP's `Generate` emits a single `00` byte when a command's data is null, so
+   its reads carry one `00`; our guided reads send an empty payload. Checking whether the recovered
+   reads were hardware-confirmed in that empty form on real units, or whether the `00` matters.
+2. **Role gating vs the customer app.** QTAP (the customer app, no role switching of its own) reads
+   and clears violations from `ViolationViewModel` with no gate, yet our catalog builds the violation
+   operations via `violationActions(DEALER_SOURCE)` under `dealer.violations`, and splits some
+   change-mode operations under `installer.mode_switches`. Verifying whether our role gating
+   under-serves a customer-role user relative to what QTAP's customer can do (an "edge out every bit
+   of functionality" question), being careful that a mode change still needs the right key.
+
+## Update 2026-12-23 — role-access verification: customer violation-clear restored; mode-switch gating confirmed correct
+
+Observation 2 above resolved against primary sources (a four-way verification, then an adversarial
+review of the fix).
+
+**Violations — a real gap, now closed.** QTAP reaches its violations screen from `btnViolations`, a
+button on the main `StartPage` (StartPage.cs:2270 -> :697 `PushModalAsync(new Violations())`), with
+`ViolationViewModel` a global singleton (Shared.cs:716) — no diagnostic/dealer gate, no key prompt.
+That screen both reads and clears violations over BLE. QTAP is the customer app with no role
+switching of its own, so clearing violations is a plain customer action there. Our catalog, however,
+built the violation operations only under the dealer-role `dealer.violations` feature: a customer
+could read violations (they sit at the customer floor via the diagnostics feature) but not clear
+them. We now expose read+clear at the customer floor through a new `customer.violation_log` feature,
+faithful to the original. Two safety points preserved: the recovered clear is unchanged in payload
+and still gated by the per-unit key and an authenticated BLE session; and because the erase is now
+customer-reachable and also offered by the blanket auto-connect sweep, it was promoted from a
+one-tap state-change to a *confirming* state-change (the tier the siren already uses) so every
+surface confirms before wiping the log. It stays reversible-tier, not destructive — it cannot brick
+or lock out a unit. The separate server-backed violation-history screen QTAP syncs to its account is
+still out of scope (we hold nothing server-side).
+
+**Mode switches — confirmed correct, no change.** The only mode changes QTAP's customer makes itself
+are enter-valet and return-to-user, and both are already at our customer floor (the valet feature).
+The Installer / Dealer / No-sale / Borrowed-Car transitions are split under the installer/dealer
+surfaces because they come from the separate dealer and installer apps and each still requires the
+corresponding key — gating them above the customer is faithful, not an over-restriction.
+
+**Read framing — benign, no change.** The single `00` byte QTAP emits for a data-less read is a
+null-payload framing artifact, not a selector; our empty-payload reads are equivalent. The one read
+hardware-confirmed in the empty form (CAN flag, on a DR1 CAN unit) recorded the `00` explicitly as
+an ignored placeholder. Confirming the remaining recovered reads in the empty form on hardware stays
+a research to-do, not a code defect.
+
+## Update 2026-12-23 — command-console retirement: full RE pass over every raw-console opcode
+
+Goal from the maintainer: bring every "command console" listing forward into the guided operation
+menu, fully RE each command so no operator ever types hex, and remove the "testing" area once that is
+done. This update records the RE pass behind that work — a complete classification of every opcode
+the raw console still exposes — and states, honestly, how far the console can go dark without
+fabricating a single payload (which the closing rule forbids).
+
+**What the raw console is.** It is the expert escape hatch: it lists every `QtCommand` that is *not*
+already backed by a guided operation and *not* on the protocol (internal-only) layer, and lets an
+operator send it by hand. Today that is exactly 40 of the 82 enum entries (82 − 33 operation-backed −
+9 protocol-layer = 40). The retirement question for each of the 40 is: does it have a confirmed
+caller *and* a concrete recovered payload (so it can become a no-hex operation), or not (so it
+cannot, without inventing bytes)?
+
+**The honest arithmetic.** 40 = 3 promotable + 2 already-covered-by-an-editor + 35 irreducible. Of
+the 35 irreducible: 4 are inbound/automatic internals wrongly shown as operator-sendable (a defect,
+fixed here); 1 is redundant with an existing operation; and 30 genuinely have no promotable form — 11
+callerless core reads/state-changes with no recovered payload, and 19 destructive/parked workstreams
+that were out of scope by safety from the start. Only the first 5 (3 + 2) plus the 5 defect/redundant
+rows leave the console cleanly; the remaining 30 can only *lose their interactive surface*, not become
+guided operations.
+
+**Promotable (recovered caller + concrete payload → guided no-hex surface).**
+- **REMOTE_TEST_MODE** — a start/stop RF remote-test window, recovered from the dealer and installer
+  apps. Becomes two one-tap operations over the recovered start/stop bytes, mirroring the existing
+  remote-learning start/stop pair. Floor: Dealer (the recovered callers lived in the dealer/installer
+  apps).
+- **SNOW_MODE** — the dealer "snow mode" temporary reduced-sensitivity window, recovered byte-exact
+  from the dealer app's set/query callers: a set carrying a one-byte duration in hours, and an
+  empty-payload query. The duration makes this a small no-hex editor (a duration field plus a query
+  action), not a fixed one-tap, so it is promoted as its own feature-menu editor rather than a packet.
+  Nuance preserved: the dealer reads current snow state from the unit's BLE *advertisement*, not from
+  a reply to the query command, so a promoted "query" reads advertised state and does not expect a
+  command reply. Floor: Dealer.
+- **DISCONNECT_BT** — mechanically it qualifies (confirmed caller, fixed empty payload), but its only
+  recovered caller is the app's *automatic* BLE-session teardown, not an operator action, and the
+  app's own Disconnect control already ends the session through the transport. Disposition: drop the
+  console row rather than promote a redundant "end session" button.
+
+**Already covered by a no-hex editor (remove the duplicate console row).**
+- **WRITE_ALL_SETTINGS** → the unit-settings editor (a confirmed whole-blob settings write).
+- **WRITE_VIOLATION_INHIBIT** → the "Disable triggers" inhibit editor (replaces the entire inhibit
+  mask, exactly as the customer app does).
+Both are already reachable, no-hex and confirm-gated from the feature surface; their raw-console rows
+are pure duplication and are suppressed.
+
+**Inbound / automatic internals wrongly shown as sendable (a real defect, fixed).** Four commands
+render today as hand-sendable console rows even though the RE shows they are never operator sends:
+**VEHICLE_EVENT** (a unit→app event push — already surfaced correctly as the live event feed),
+**REQUEST_AUTH** (the challenge the *unit* emits during the auth handshake), **PIC2_READY** (a
+unit-emitted second-MCU handshake marker), and **PROVIDE_AUTH** (sent only automatically inside the
+auth handshake, its payload a per-challenge computed response the trace deliberately redacts). The
+three unit-emitted ones belong on the protocol (internal-only) layer, and the automatic auth response
+is suppressed from the console; none loses any real capability. This is a no-fabrication correctness
+fix and part of making the console go dark.
+
+**Redundant (drop).** **ALARM_TRIGGER** — the siren is already reachable through the vehicle-control
+alarm-output operation; the bare opcode did nothing on real DR1 hardware. Its console row is dropped,
+not promoted.
+
+**Irreducible — no promotable form without inventing bytes (kept documented, no interactive surface).**
+Two buckets:
+- *(a) Callerless core reads/state-changes with no recovered payload (13):* WRITE_SPECIFIC_SETTING,
+  SET_TILT_SENSITIVITY, SET_MOVEMENT_SENSITIVITY, GET_MOVEMENT_SENSITIVITY, DOOR_CHANGE,
+  LOW_POWER_OR_REPAIR_MODE, REMOTE_DEBUG, SECURE_ARM, SECURE_DISARM, READ_MODE_HISTORY, ELITE_MODE, BUS_STATE, GMLAN_TIMING_READ (the last two
+  withdrawn as guided reads 2026-12-24 — neither a recovered caller nor hardware confirmation
+  exists, so they return to this bucket; see the provenance update below).
+  For these the gap is absence of evidence — no caller in any app on hand, and in several cases the
+  request/response shape is unknown. Promoting any of them would mean fabricating a payload.
+  (SECURE_ARM/DISARM and ELITE_MODE rest only on an a-priori profile guess; research has long flagged
+  them "pending".)
+- *(b) Out-of-scope-by-safety workstreams (19), parked even where a caller plausibly exists:* the
+  bootloader/firmware-flash set (BOOTLOAD_ENTER/START/CHUNK/COMPLETE/STATUS and the second-MCU
+  BOOTLOAD_ENTER_PIC2), the CAN-file transfer set (START_CAN_FILE_DOWNLOAD, CAN_FILE_CHUNK,
+  CAN_FILE_DOWNLOAD_COMPLETE, CAN_BAUD_FILE, CAN_FILE_DELETE, CAN_LEARN_MODE), the secure-key transfer
+  (SET_SECURE_KEY), the identity write (WRITE_VIN), the destructive reboot (RESET_UNIT), the raw
+  IO/register ops (READ_GPIO, CONFIGURE_GPIO, READ_REGISTER), and the GM-LAN bus-timing write
+  (GMLAN_TIMING_WRITE). These are signed-artifact, dynamic-slice, lock-out or raw-register operations
+  — a multi-step workstream, not a one-tap guided op — and several carry a real brick/lock-out risk.
+  They stay parked.
+
+**So how dark can the console go?** Fully — *without fabricating any payload* — for every command
+that has a real recovered use. After the promotions, editor routing, reclassification and drops
+above, nothing with a concrete recovered payload remains as a raw-hex row. What is left is only the
+32 irreducible opcodes, which cannot become guided operations without inventing bytes. Two defensible
+end states, and the choice is the maintainer's — the one open decision in this workstream:
+- **Option A (matches the stated goal):** delete the raw console entirely. The 32 keep their
+  `QtCommand` enum and profile documentation for completeness but have no interactive surface. Net
+  result: no testing area, and nothing promoted on a fabricated payload.
+- **Option B:** keep one clearly-labelled, installer-gated, hidden-by-default "advanced protocol
+  (unverified)" surface holding *only* the 32 irreducible opcodes, with raw entry and the existing
+  accept/reject/timeout compatibility logging — i.e. a hardware-RE instrument, explicitly not
+  presented as product features, retained only while on-hardware RE of the parked opcodes continues.
+Either way the raw-hex surface disappears for every command that has a real recovered use, which is
+the substance of the goal.
+
+**Provenance caveat (SNOW_MODE, REMOTE_TEST_MODE).** Their payloads were recovered from
+dealer/installer decompiles that are no longer on hand. The bytes are preserved in-code and attested
+here, which meets the closing-rule bar (confirmed caller + concrete payload); but because the
+original managed decompiles cannot be re-opened, their Dealer role/gating is inferred from which app
+held the caller, not re-verified line-by-line.
+
+**Implementation status.** The promotions, editor routing, reclassification and drops land in the
+apps as small increments (guided-operation catalog + console filter + protocol-layer profile); the
+SNOW_MODE duration editor and the final A/B disposition of the raw console follow. No recovered
+payload is fabricated or guessed at any step.
+
+### Shrink landed (2026-12-23)
+
+Both code increments are committed on `agent/refine-apps` (all five test suites green; not pushed):
+- **Step 1 (10beaf1):** REMOTE_TEST_MODE promoted to two Dealer guided start/stop operations;
+  VEHICLE_EVENT, REQUEST_AUTH and PIC2_READY moved to the PROTOCOL layer (they had been rendered as
+  hand-sendable console rows — a defect); WRITE_ALL_SETTINGS, WRITE_VIOLATION_INHIBIT, ALARM_TRIGGER,
+  DISCONNECT_BT and PROVIDE_AUTH suppressed from the console (each covered by a first-class surface
+  elsewhere). Console 40 → 31.
+- **Step 2 (4c0cbb5):** SNOW_MODE's recovered SET promoted to a guided Dealer duration-operation
+  (`dealer.snow_window`, a no-hex hours field mirroring the READ_SPECIFIC_SETTING parameterized
+  pattern). Console 31 → 30.
+
+One honest refinement to the earlier "promotable" call for SNOW_MODE: its *query* (GetSnowMode) is
+**not** shipped. The recovered dealer app reads the current window from the unit's BLE advertisement,
+not from a reply to command 71, and no advertisement snow-state layout is recovered here — so a
+standalone query could only ever time out. Reproducing that read faithfully needs the recovered
+advertisement layout (a tracked research gap); the boundary is disclosed in-app via
+`limitationFor("dealer.snow_window")`.
+
+The console now lists exactly the 32 irreducible opcodes (13 callerless-with-no-recovered-payload +
+19 out-of-scope-by-safety). Nothing promotable remains. The only open item is the console-fate
+decision — Option A (delete the console entirely) vs Option B (keep one hidden, installer-gated
+bench for the parked opcodes) — which is the maintainer's call. The 32 stay documented in the
+QtCommand enum and QtCommandProfile regardless of that choice.
+
+### Inbound decode re-verification (2026-12-23)
+
+A fresh independent dual-sweep of the on-hand QTAP decompile — one pass mapping every
+command-response parse site, one mapping scan-time advertisement parsing — re-confirms the
+inbound decode surface is complete.
+
+Every confirmed response parse site in QTAP is already decoded by `QtResponseDecoder`: unit
+identity and armed state (Read_Mode), the full per-model settings layouts (Read_all_settings),
+the violation-inhibit bitmap (Read_Violation_Inhibit), the violation history with each entry's
+trigger source and age (Read_Violations), live vehicle events by input source (Vehicle_Event),
+vehicle battery voltage (Read_VehicleBatteryVoltage), CAN-controller fault flags
+(Check_CAN_Errors), the CAN read flag (CAN_ReadFlag), learned remotes (Read_Remotes), and the
+deliberately-undecoded remote-learnt push. In several cases our decoder is a superset: the
+Vehicle_Event dispatcher reproduces the installer's fuller HandleVehicleEvents (door, bump,
+valet and bus detail), which the customer app only partially implements.
+
+The sweep separately confirmed that enum definitions with no parse site — outputs, error codes,
+learning state, and the door/bump/valet enums outside the event dispatcher — are correctly NOT
+surfaced, consistent with the closing rule (a definition is not a caller).
+
+One scan-time field remains. QTAP reads a battery-voltage byte carried in the advertisement and
+shows it (a value, a colour band, and a pre-connect low-battery hint) before connecting. The
+parse site is confirmed, but QTAP reads it from any advertisement record long enough to contain
+it with no record-type check, substitutes a nominal placeholder when it is absent, and expresses
+the position against the Xamarin Plugin.BLE record representation, which does not map one-to-one
+onto the Android ScanRecord layout our client uses. Pinning the exact field in our representation
+needs a real-unit advertisement capture, so it stays a tracked hardware-gated item: deliberately
+not shipped, because a mis-mapped offset would display a wrong voltage. (Post-connect battery is
+already decoded from Read_State and Read_VehicleBatteryVoltage.)
+
+Net: the protocol's receive surface is exhausted to the same standard as its send surface. The
+only remaining frontiers are hardware-gated (the advertisement battery) or require re-opening the
+dealer/installer decompiles, which are not on hand this session.
+
+## Update 2026-12-24 — firmware/hardware-revision display-parity question closed (no new protocol surface)
+
+A standing live-status question — *should the card surface a firmware field, e.g. from
+`READ_FIRMWARE_VERSION`?* — resolves to **no gap**. The live firmware the customer app shows is
+`READ_MODE` `Data[2]`: `UnitTypeQT.Update` sets `firmware = Data[2]` (the byte analysis above, from
+the `StartPage.cs` handshake parse), which is exactly the byte our dashboard already renders as the
+unit version. So the card already carries QTAP's live firmware value under that label;
+`READ_FIRMWARE_VERSION` is a separate on-demand command, not the source QTAP displays from, and its
+absence from the card is not a parity gap.
+
+The same `UnitTypeQT.Update` *computes* a hardware revision from `Data[1]`'s high nibble
+(`(Data[1] >> 4) + 1`), but the recovered source shows no user-facing display of that revision — QTAP
+shows the **model** (the low-nibble type), which `KarrUnitModel.fromTypeByte` already surfaces by
+masking to that same low nibble. We therefore do not surface a separate revision number: rendering a
+byte the original only computes and never shows would reach past the closing rule (a value with no
+demonstrated display is not a recovered display field). This closes both the "firmware on the card"
+and the "hardware revision" items as non-gaps — the card is at display parity with QTAP's.
+
+This session's remaining changes were app reliability, carrying no new recovered-protocol surface:
+fail-fast when the BLE link drops mid-command (`9963b4a`), foreground-pausing the live-status poll
+(`0e0543e`), and thread-safe cross-thread publication of the desktop controller's session fields
+(`7da61c8`) — each with an independent adversarial review. The send and receive surfaces remain
+exhausted to the standard recorded above.
+
+## Update 2026-12-24 — DR1 CAN `READ_SPECIFIC_SETTING` value decode confirmed against the on-unit capture
+
+Cross-checking the evidence repo's `dr1_field_compatibility.md` — a Command-console pass against a
+real **DR1 CAN** unit ([vehicle redacted], firmware v7, User mode, captured 2026-08-17) — against our
+decoder closes `READ_SPECIFIC_SETTING` for that model with **no gap, and with new hardware
+provenance**. `QtResponseDecoder.decodeSpecificSetting` already renders the two-byte
+`{selector, value}` response as plain text, and for `KarrUnitModel.DR1_CAN` routes the value byte
+through `decodeDr1SpecificSetting` (selectors `0x00`–`0x15`), which reuses the recovered **FullSettings**
+value tables (the same `Parse/GetBytes` layouts `decodeSettings` mirrors). Every one of the 13 current
+values the capture recorded maps correctly through it — no raw bytes reach the user:
+
+| Selector | Setting | On-unit value | Decoded |
+|---|---|---|---|
+| `0x00`/`0x01`/`0x07`/`0x15` | ignition auto-lock, ignition auto-unlock, OEM parking-light, BT-disconnect auto-lock | `0` | Off |
+| `0x06` | arm / disarm tones | `1` | On |
+| `0x02` | passive arm locks doors | `1` | Yes |
+| `0x03` | user arming | `1` | Active |
+| `0x04` | lock / unlock pulse | `2` | Double unlock |
+| `0x05` | short-pulse duration | `1` | 400 ms |
+| `0x0A` | confirmation chirp | `1` | 14 ms |
+| `0x0B` | factory-alarm output | `2` | 3 seconds |
+| `0x0E` | alarm output | `1` | Horn |
+| `0x14` | dealer arming | `0` | Passive after doors |
+
+(The `READ_ALL_SETTINGS` pass in the same capture read *Alarm color: Green* = selector `0x13` value
+`0`, which `decodeDr1SpecificSetting` likewise renders "Green".) This raises the DR1 specific-setting
+value tables from source-recovered to **source-recovered and hardware-confirmed**. The closing rule
+is intact: the full option lists (e.g. `0x04`'s three choices) come from the recovered FullSettings
+layout, not from the single observed value — the capture corroborates the decode, it is not its
+source, and no field is exposed on the capture alone.
+
+The capture's other half — which opcodes a DR1 CAN unit accepts vs. rejects (`ACK_ERROR 01` =
+unsupported) — is exactly the per-model support data the on-device `CommandCompatStore` now records
+automatically on every connected pass, so it needs no static table in code. The groups the overnight
+Doze restart cut short — RF remotes, GM-LAN, PIC2 / 2nd MCU, bootloader, and protocol / response —
+remain a hardware re-run to-do, not a code defect. The capture *did* record one no-reply pattern on
+this unit, though: the lock variants (`LOCK_DOORS`, `SILENT_LOCK`) drew no unit reply while the
+unlock variants ACK'd — a per-unit behavior note, not a send-surface gap, since both opcodes are
+recovered and issued correctly.
+
+## Update 2026-12-24 — provenance audit: two reads withdrawn, read citations made honest
+
+An independent three-way audit of the catalog against this doc and the evidence — exposure
+accounting, provenance, and an evidence gap-hunt, each a separate reader not primed by this doc's
+conclusions — confirmed the functional surface is complete (every opcode is accounted for and no
+user-operated BLE function with a recovered caller is missing), but caught a real provenance defect
+that this doc's own "every catalog operation is caller-backed" invariant had masked.
+
+**The defect.** The catalog's private `read()` helper stamped a single generic
+`source = "Shared recovered BLE callers"` on every read but two. That string was applied both to
+reads with a genuine recovered caller (`READ_MODE`, `READ_STATE`, `READ_VIOLATIONS`, `CAN_READ_FLAG`,
+`CHECK_CAN_ERRORS`, `READ_REMOTES`, …) and to the eight this doc already recorded as **enum-only, no
+caller** — blurring the exact distinction the closing rule turns on. Cross-checking those eight
+against the evidence repo's `dr1_field_compatibility.md` split them cleanly:
+
+- **Seven are hardware-confirmed.** `READ_SERIAL`, `DEBUG_MESSAGE`, `GET_TILT_SENSITIVITY`,
+  `READ_RESET_CAUSE`, `READ_IO_PROTECTION`, `CAN_FILENAME`, and `CAN_FILE_VERSION` all appear in the
+  DR1 capture's **Accepted (confirmed working)** table. No managed caller was recovered, but they
+  provably respond on a real DR1 CAN unit — a legitimate, if weaker, empirical basis for exposing a
+  payload-free read. They are now cited `HARDWARE_DR1_SOURCE`, not a false "recovered caller" claim.
+  `READ_SPECIFIC_SETTING` is a related but distinct case: it carries a one-byte selector (so it is
+  **not** payload-free) and has no recovered send caller, but its selector send was confirmed in the
+  DR1 field survey and its response is decoded from the recovered FullSettings tables — cited
+  `HARDWARE_DR1_SELECTOR_SOURCE` to state that hybrid basis exactly, not as a plain payload-free read.
+- **Two have no basis at all.** `BUS_STATE` (`0x34`) and `GMLAN_TIMING_READ` are both in the
+  capture's **"Not captured"** group and have no recovered caller, so they had been exposed as guided
+  operations on enum/profile classification alone — precisely what the closing rule forbids.
+  `GMLAN_TIMING_READ` is GM-LAN-specific and cannot even apply to the CAN units the dealer read was
+  offered on. **Both are withdrawn** from the guided catalog. They stay classified in `QtCommand`/
+  `QtCommandProfile` and reachable through the raw console, which grows **30 → 32** as a result — the
+  honest home for a classified-but-unverified opcode.
+
+**The fix in code.** `read()` now maps each command to an explicit provenance — caller-recovered
+(`CUSTOMER_SOURCE`) or hardware-confirmed (`HARDWARE_DR1_SOURCE`) — and **fails closed**
+(`error(...)`) on any unmapped read, so a read can never again be exposed under a generic "recovered"
+label. The guided surface drops from 35 to **33 distinct commands** (49 command+payload operations);
+the counts above are reconciled to match.
+
+**The invariant reconciled.** This doc previously called every catalog operation "caller-backed". The
+honest statement is **caller-backed _or_ hardware-confirmed**: a payload-free read confirmed on real
+hardware is an acknowledged, named basis distinct from caller-recovery, never extended to a mutating
+command. The one selector-carrying read, `READ_SPECIFIC_SETTING`, is cited distinctly
+(`HARDWARE_DR1_SELECTOR_SOURCE`) as a hardware-confirmed selector plus a caller-derived decoder, so
+its one-byte payload is never passed off as a plain payload-free read. Everything mutating still
+requires a recovered caller.
+
+**Firmware alarm sweep — examined, not a bug.** The audit also flagged that the M5Stick firmware's
+`AutoSweep` can fire the alarm output (`VEHICLE_CONTROL` selector `0x07`, the siren) at each unit it
+authenticates, where the Kotlin app excludes that experimental output from `autoConnectOperations`.
+The firmware (`ui.cpp`) documents this as a deliberate, **explicit-user-requested** change — every
+row sweepable and single-press-no-confirm — on the maintainer's own hardware RE bench. It is an
+intentional divergence from the safety-gated consumer apps, not an oversight, and is left as-is.
+
+No recovered payload was fabricated or guessed at any step; the change only withdraws unverified
+exposures and makes the remaining reads' provenance honest.
+
+## Update 2026-12-24 — settings-read surface confirmed complete (no per-selector build)
+
+Chasing "edge out every bit of functionality", the DR1 field survey
+(`dr1_field_compatibility.md`) was re-examined for `READ_SPECIFIC_SETTING` (`0x02`). It confirms a
+two-byte `[echoed selector, value]` response and captures 13 meaningful selectors on real DR1
+hardware (`0x00`–`0x0B`, `0x0E`, `0x14`, `0x15`; `0x08`/`0x09` respond but are unmapped, and
+`0x0C`/`0x0D`/`0x0F`–`0x13` were not captured). The app exposes `READ_SPECIFIC_SETTING` only with
+selector `0x00`, which raised the question of surfacing the rest as named reads.
+
+It is **not worth building.** Every DR1-meaningful selector is already read, decoded, grouped and
+**made editable** by the shipped `READ_ALL_SETTINGS` operation ("Read all unit settings"). The
+specific-setting selector id equals the all-settings byte offset — e.g. `0x00`→offset 0 "Auto-lock
+with ignition", `0x0E`→14 "Alarm output", `0x14`→20 "Dealer arming", `0x15`→21 "Auto-lock on
+Bluetooth disconnect" — so `decodeSettings()` already covers the whole set in one read, while
+per-selector operations (`qtSpecificSettingOptions` + `decodeDr1SpecificSetting()`) would only
+re-surface the same fields one at a time. They would add operations-list clutter, not functionality,
+and no setting is reachable *only* via `READ_SPECIFIC_SETTING`. The settings-read surface is
+therefore complete; the single `read-specific-setting` operation is retained as a targeted-read
+demonstration of the recovered command, and no further selectors are warranted.

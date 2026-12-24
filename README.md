@@ -1,9 +1,13 @@
 # KARR Key — research evidence
 
 Private evidence store for the KARR Key project. This repository holds the
-**binary research inputs**; the written findings derived from them live in
+**binary research inputs** (APKs and IDA databases) alongside the per-app
+`KNOWN_DATA.md` and the `dr1_field_compatibility.md` hardware capture. A synced
+copy of the project's written findings — [`OPERATION_COVERAGE.md`](OPERATION_COVERAGE.md),
+the recovered command space vs. the operations the apps expose — is kept here so
+the evidence store is self-contained; its canonical home is
 [`neednotapply/KARR-Key`](https://github.com/neednotapply/KARR-Key) under
-`research/`.
+`research/`, where it is updated first.
 
 These are research inputs, never build inputs. Nothing here is compiled,
 packaged, or shipped.
