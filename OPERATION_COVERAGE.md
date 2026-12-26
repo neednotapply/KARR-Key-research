@@ -212,7 +212,7 @@ fire-and-read.
 | `LOW_POWER_OR_REPAIR_MODE` (46) | State change, CORE | Customer **"repair mode"** / local diagnostic | Caller + payload; define the reversible transition and its confirm-read. |
 | `SECURE_ARM` (68), `SECURE_DISARM` (69) | State change, CORE | Customer arm/disarm family (distinct from `LOCK`/`UNLOCK`/`SILENT_*`) | Caller + payload; clarify how they differ from the exposed arm/disarm controls so two near-identical operations are not shown without cause. |
 | `SET_TILT_SENSITIVITY` (49), `SET_MOVEMENT_SENSITIVITY` (76) | State change, CORE | Sensitivity configuration (the write side of the reads above) | The value-byte range/encoding from the recovered caller. |
-| `LEARN_DOORS` (43), `DOOR_CHANGE` (51) | State change, CAN bus | Installer door-learn routine | Caller + the multi-step learn sequence; CAN-fitted units only. |
+| `LEARN_DOORS` (43), `DOOR_CHANGE` (51) | State change (`LEARN_DOORS`: CORE; `DOOR_CHANGE`: CAN bus) | Installer door-learn routine | Caller + the multi-step learn sequence. `LEARN_DOORS` is a hardwired door-trigger learn, shown on wired QT6 units (Blue/Green/Red) and hidden on CAN units. |
 
 ### C. Intentionally out of scope (not gaps to close casually)
 
@@ -506,9 +506,10 @@ against our guided-operation catalog rather than our command coverage (which was
 
 **Gating recorded, so the restrictions read as decisions and not omissions.** Three bounds sit on
 top of the confirmed caller and payload:
-- *CAN-fitted models only* (QT6 CAN, DR1 CAN). `LEARN_DOORS` is a CAN-bus command and the
-  Section-B note already read "CAN-fitted units only"; the other models have no CAN interface to
-  learn doors over.
+- *Wired QT6 models only* (Blue, Green, Red; individual selectors are narrower). `LEARN_DOORS` is
+  a hardwired door-trigger learn that the installer app exposes on wired QT6 units and hides on CAN
+  units (QT6 CAN, DR1 CAN). Our earlier CAN-fitted gate was inverted and is corrected (decompile
+  re-verified 2026-12-25, installer per-UnitId layout switch).
 - *Installer mode only*, matching the bump test. Door-learn is a commissioning write issued from
   the installer app's fitment buttons, so it is gated to Installer mode; the app's implicit
   mode-driver then drives the unit to Installer mode (which authenticates with the dealer key)
@@ -527,7 +528,7 @@ top of the confirmed caller and payload:
 Confirmation is left one-tap: it is derived from the command classification (destructive /
 experimental / arming) and `LEARN_DOORS` is a reversible state change, so a forced dialog would be
 inconsistent with its peers (clear-violations, the installer output tests). The blast radius is
-bounded instead by the installer role, the CAN-fitted and Installer-mode gates, the sweep
+bounded instead by the installer role, the wired-model and Installer-mode gates, the sweep
 exclusion, and the per-unit provisioned-key handshake (no bundled universal credentials).
 
 ## Update 2026-12-23 — UX-parity audit of the non-protocol surface; favorite-vehicle added
@@ -587,7 +588,7 @@ hatch: it carries only commands QTAP never sends a user — parked/dangerous/out
 no recovered user-facing caller (secure-key, VIN, elite-mode, door-change, CAN/bootload transfers,
 debug and unit-emitted marker codes). The last researched console preset, Remote_Test_Mode (58), is
 confirmed defined-but-never-sent by QTAP (EnumQTCommand.cs:63 only; its Start/Stop payloads were
-recovered from the dealer/installer APKs, no longer on hand), so it stays a preset rather than a
+recovered from the installer APK, no longer on hand), so it stays a preset rather than a
 guided operation whose role and gating we could no longer source faithfully.
 
 Two differences surfaced by the same pass, under verification next (NOT hex gaps):
@@ -658,10 +659,10 @@ rows leave the console cleanly; the remaining 30 can only *lose their interactiv
 guided operations.
 
 **Promotable (recovered caller + concrete payload → guided no-hex surface).**
-- **REMOTE_TEST_MODE** — a start/stop RF remote-test window, recovered from the dealer and installer
-  apps. Becomes two one-tap operations over the recovered start/stop bytes, mirroring the existing
-  remote-learning start/stop pair. Floor: Dealer (the recovered callers lived in the dealer/installer
-  apps).
+- **REMOTE_TEST_MODE** — a start/stop RF remote-test window, recovered from the installer app only
+  (the dealer app never sends it). Becomes two one-tap operations over the recovered start/stop bytes,
+  mirroring the existing remote-learning start/stop pair. Floor: Installer (the only recovered caller),
+  QT6 RED only.
 - **SNOW_MODE** — the dealer "snow mode" temporary reduced-sensitivity window, recovered byte-exact
   from the dealer app's set/query callers: a set carrying a one-byte duration in hours, and an
   empty-payload query. The duration makes this a small no-hex editor (a duration field plus a query
@@ -685,10 +686,14 @@ are pure duplication and are suppressed.
 render today as hand-sendable console rows even though the RE shows they are never operator sends:
 **VEHICLE_EVENT** (a unit→app event push — already surfaced correctly as the live event feed),
 **REQUEST_AUTH** (the challenge the *unit* emits during the auth handshake), **PIC2_READY** (a
-unit-emitted second-MCU handshake marker), and **PROVIDE_AUTH** (sent only automatically inside the
-auth handshake, its payload a per-challenge computed response the trace deliberately redacts). The
-three unit-emitted ones belong on the protocol (internal-only) layer, and the automatic auth response
-is suppressed from the console; none loses any real capability. This is a no-fabrication correctness
+second-MCU handshake marker that two-MCU units emit *and* the installer sends automatically during
+its PIC check — re-verified 2026-12-25 from `TransparentData.Send(EnumQTCommand.PIC2_Ready)` in the
+installer, never an operator send), and **PROVIDE_AUTH** (sent only automatically inside the
+auth handshake, its payload a per-challenge computed response the trace deliberately redacts).
+VEHICLE_EVENT and REQUEST_AUTH are unit-emitted; PIC2_READY and PROVIDE_AUTH are automatic internal
+sends, not operator sends. VEHICLE_EVENT, REQUEST_AUTH and PIC2_READY belong on the protocol
+(internal-only) layer, and the automatic auth response (PROVIDE_AUTH) is suppressed from the console;
+none loses any real capability. This is a no-fabrication correctness
 fix and part of making the console go dark.
 
 **Redundant (drop).** **ALARM_TRIGGER** — the siren is already reachable through the vehicle-control
@@ -732,10 +737,10 @@ Either way the raw-hex surface disappears for every command that has a real reco
 the substance of the goal.
 
 **Provenance caveat (SNOW_MODE, REMOTE_TEST_MODE).** Their payloads were recovered from
-dealer/installer decompiles that are no longer on hand. The bytes are preserved in-code and attested
-here, which meets the closing-rule bar (confirmed caller + concrete payload); but because the
-original managed decompiles cannot be re-opened, their Dealer role/gating is inferred from which app
-held the caller, not re-verified line-by-line.
+dealer (SNOW_MODE) and installer (REMOTE_TEST_MODE) decompiles that are no longer on hand. The bytes
+are preserved in-code and attested here, which meets the closing-rule bar (confirmed caller + concrete
+payload); each operation's role follows the app that held the caller (Dealer for SNOW_MODE, Installer
+for REMOTE_TEST_MODE).
 
 **Implementation status.** The promotions, editor routing, reclassification and drops land in the
 apps as small increments (guided-operation catalog + console filter + protocol-layer profile); the
@@ -778,8 +783,9 @@ identity and armed state (Read_Mode), the full per-model settings layouts (Read_
 the violation-inhibit bitmap (Read_Violation_Inhibit), the violation history with each entry's
 trigger source and age (Read_Violations), live vehicle events by input source (Vehicle_Event),
 vehicle battery voltage (Read_VehicleBatteryVoltage), CAN-controller fault flags
-(Check_CAN_Errors), the CAN read flag (CAN_ReadFlag), learned remotes (Read_Remotes), and the
-deliberately-undecoded remote-learnt push. In several cases our decoder is a superset: the
+(Check_CAN_Errors), the CAN read flag (CAN_ReadFlag), and the deliberately-undecoded
+remote-learnt push. (Read_Remotes is decoded too, but its parse site is the installer app's
+RemoteModel, not QTAP — see the remote-lifecycle correction below.) In several cases our decoder is a superset: the
 Vehicle_Event dispatcher reproduces the installer's fuller HandleVehicleEvents (door, bump,
 valet and bus detail), which the customer app only partially implements.
 
@@ -1222,3 +1228,643 @@ question was whether a device backup could carry a user's identifiers off the ph
 
 Not a protocol finding — a data-handling posture note — but recorded here as the close of the
 identifier-hygiene thread the trace fix (`fb76ef6`) opened.
+
+## Update 2026-12-25 — M5Stick reaches guided-catalog parity; live armed/mode now actively polled
+
+Two threads since the 2026-12-24 entries: the phone / desktop / Android-Auto clients took a few
+UX-parity fixes, and the M5StickC-Plus firmware caught up to the recovered guided operation catalog.
+
+**Live armed/mode is now actively re-read, not only observed passively (supersedes the
+2026-12-24 "live status" note).** The earlier design refreshed the armed flag and device mode only
+passively — from unsolicited heartbeats and a re-read fired after each command — so a connected unit
+that changed state with no traffic could show a stale security indicator until the next command. All
+three live clients now add `READ_MODE` to the live-status poll (shared `refreshUnitMode` /
+`refreshLiveStatus`), so armed and mode track within the poll interval. The merge is state-only on the
+`READ_STATE` leg, so a poll can never itself flip the armed indicator — that stays on the authenticated
+`READ_MODE` path. No new protocol surface; a fidelity fix in how two already-recovered reads are consumed.
+
+**App UX-parity fixes (no new protocol surface).** Android-Auto scan/connect failures are now surfaced
+and the scan-list row budget no longer overflows; the desktop operations screen shows the same
+connection-status banner the phone already had; and the phone shows a one-time Bluetooth-permission
+rationale before the first scan.
+
+**M5StickC-Plus firmware now exposes the full guided catalog, in category sub-menus.** The device UI
+previously surfaced 19 operations in one flat list. It now presents the complete recovered guided set —
+49 operations across 10 categories (Status, Settings, Violations, Lock & doors, Mode, Remotes, Output
+tests, Door learn, CAN & diag, Maintenance) — via two-level category → operation navigation on the three
+buttons. This brings the firmware to the same guided-operation coverage as the phone / desktop /
+Android-Auto clients, with these deliberate exceptions: write editors stay out (multi-field editing is
+impractical on three buttons; the matching reads are included); the two value operations (snow-mode
+duration, read-specific-setting selector) ship with the recovered default value, on-device pickers a
+follow-up; and the out-of-scope / dangerous opcodes remain absent from the firmware's command enum and
+menu table, exactly as in the apps' guided catalog (the WRITE_*, BOOTLOAD_*, DOOR_CHANGE, GMLAN,
+SECURE_ARM/DISARM, ELITE_MODE and SET_SECURE_KEY family).
+
+Every menu row's command+payload was traced to `RecoveredWorkflowCatalog.kt` and every added opcode to
+`QtCommand.kt` (20 opcodes ported; a pre-existing `qtCommandFromCode` gap for `READ_VIOLATIONS` fixed in
+passing). The menu table was extracted into a framework-free, unit-tested model (`command_menu.*`, 12
+native tests). On-device safety: the immobilizer-output test (VEHICLE_CONTROL output 2) is the one
+operation the apps gate behind a mandatory ignition-off preflight a three-button device can't reproduce,
+so it keeps a single on-device confirm; and the unattended auto-sweep excludes the immobilizer and alarm
+tests, the mode switches, door-learn, snow-mode and read-specific-setting. Verified: `pio test -e native`
+110/110 across six suites, `pio run -e m5stick-c-plus` clean (flash 67.3%), an adversarial three-lens
+review (provenance, UI-safety, menu model) with no findings, and a flash to the test device confirmed to
+upload and boot.
+
+**Open follow-up (maintainer's call).** The device auto-sweep has no pre-arm confirmation (a deliberate
+earlier simplification). The newly-reachable destructive operations that are sweep-eligible —
+factory-reset, clear-remotes, clear-violations — would therefore fire on every unit in range once a sweep
+is armed. Tightening the device's sweep set to the app's `autoConnectOperations` exclusions, or adding a
+single pre-arm confirm, was resolved the same day in `09ddb6c`: a mutating pick now routes through a
+one-time pre-arm confirmation (a new `SweepArmConfirm` screen stating the blast radius) before the sweep
+arms, while reads still arm immediately. The gate is the unit-tested `sweepArmNeedsConfirm` predicate, and
+`startAutoSweep()`'s two callers are both gated, so no mutating op can arm unconfirmed.
+
+## Update 2026-12-25 (cont.) — M5Stick decodes four more reads; READ_MODE armed mask corrected; firmware Serial logs made PII-safe
+
+Three firmware threads after the guided-catalog parity above, each provenance- or safety-driven.
+
+**Four more reads now decode on-device instead of showing raw hex.** The M5's Response screen previously
+decoded seven reads (mode, state, battery, firmware, violations, violation-inhibit, settings) and showed
+everything else as hex. It now also decodes the four newly-surfaced reads whose app decoders are confirmed
+and test-backed: `CAN_READ_FLAG` (set/clear, from the recovered `startPage.ValueZero` handler),
+`CHECK_CAN_ERRORS` (the four controller-status bytes the two recovered handlers both build the same string
+from), `READ_REMOTES` (the recovered `RemoteModel(byte[], index)` 5-byte records — little-endian u32 serial
+plus a flags byte, active records only), and `READ_SPECIFIC_SETTING` (the recovered selector→label table
+plus the DR1 value decode). Each firmware decoder mirrors its `QtResponseDecoder.kt` counterpart
+byte-for-byte; the reads with **no** confirmed decoder (CAN filename/version, reset cause, IO protection,
+tilt sensitivity) deliberately stay hex — no byte meaning is invented. An adversarial port-fidelity review
+found zero divergences, and the native suite gained the decoder-coverage tests it was missing
+(`test_response_decode` 39→50).
+
+**READ_MODE armed bit corrected (0x08 → 0x88).** The firmware's `kModeArmedMask` read the armed state from
+bit 3 only. QTAP's recovered `StartPage` decodes it as `Armed = ((Data[0] & 8) >> 3) | ((Data[0] & 0x80) >> 7)`
+— bit 3 **or** bit 7 — which the shared decoder encodes as `MODE_ARMED_MASK = 0x88`. A unit that reported
+armed only on the high bit therefore decoded as "Disarmed" on the M5: a false-safe for a security tool. The
+firmware now uses 0x88 (a superset of 0x08, so no regression), with a bit-7-only parity test guarding it. An
+exhaustive grep confirmed `decodeModeResponse` is the firmware's only armed-from-mode derivation — the
+`READ_STATE` secondary-byte armed flag uses its own 0x04 mask, matching the app's `decodeState`, and is
+unaffected.
+
+**Firmware Serial channel made PII-safe (extends the `fb76ef6` trace-hygiene thread to the device).** Two
+temporary "remove before release" diagnostics in `handleSendCommand` dumped raw payload bytes to Serial —
+the read-response one would have emitted the VIN (`READ_VIN`), GPS (`READ_STATE`) and, once remotes decode,
+per-fob serials; both now print only payload length and kind, never the bytes. Separately, the
+scan/connect/sweep code logged candidate labels and result strings containing the unit's BLE **MAC** (PII
+under the standing no-PII-in-logs rule) to Serial; those six sites now route through a framework-free,
+unit-tested `redactMacForLog()` that masks the MAC to its final octet (`**:**:**:**:**:xx`) in the log while
+the on-screen label stays full.
+
+Verified by a four-agent adversarial workflow (port fidelity, PII sweep, test adequacy, armed-mask
+provenance), `pio test -e native` 142/142 across seven suites, and `pio run -e m5stick-c-plus` clean
+(flash 67.9%). Committed `974286c` (decoders + armed mask + DIAG redaction) and `d2b93ef` (MAC redaction),
+pushed to main. The flash to the test device is pending its next reconnect — it was unplugged at commit
+time, carrying the earlier `09ddb6c` build and the provisioned keys.
+
+## Update 2026-12-25 (cont.) — M5Stick on-device value pickers (read-specific-setting selector, snow-mode hours)
+
+The firmware's guided catalog carried two "value operations" that need a user-chosen payload byte but had
+been shipping the recovered default: `READ_SPECIFIC_SETTING` ("Setting #", which selector to read) and
+`SNOW_MODE` ("Snow mode", how many hours). They now open a new on-device **ValuePick** screen so the user
+chooses the value on the three buttons before it is sent, closing the last gap between the firmware's
+guided catalog and the phone/desktop clients (which have always let the user pick these). The former fixed
+payloads become the picker's opening position (selector `0x00`, 1 hour), so nothing regresses.
+
+- **Read-specific-setting** cycles the 22 confirmed selectors `0x00..0x15` with their labels (the same
+  `qtSpecificSettingOptions` table the response decoder uses); B steps to the next, A sends the read, which
+  lands on the existing Response screen (decoded per the DR1 value table where the unit is a DR1 CAN model).
+- **Snow mode** cycles `1..255` hours (SnowMode.kt `MIN_HOURS`/`MAX_HOURS`); B steps +1 and a B hold steps
+  +10, both wrapping the 1..255 ring; A sends the mutating set. PWR or a long-A press cancels back to the
+  operation list without sending or disconnecting, and a mid-pick unit drop is handled exactly as on the
+  Confirm screen.
+
+**No new protocol surface.** Both opcodes and their payload semantics were already recovered and shipped
+(with the default byte); the picker only lets the user choose among values that are already valid per the
+cited provenance — it adds no opcode, selector, or byte meaning. The 22-selector table was lifted into a
+framework-free `specific_setting_options.*` shared by the response decoder (which labels an answer) and the
+picker (which chooses what to ask for), so the two can't drift; the picker model `value_picker.*` is
+framework-free and unit-tested the same way `command_menu.*` is.
+
+Verified: `pio test -e native` 153/153 across eight suites (11 new `test_value_picker` cases), and
+`pio run -e m5stick-c-plus` clean (flash 68.0%). A four-lens adversarial review
+(provenance / correctness / integration-safety / tests) returned **clean on provenance and correctness**
+— including an explicit check that raising `BtnB`'s hold threshold to 700 ms globally (needed for the
+hold-B coarse step) does not regress any other screen's button handling. Its two surviving findings were
+folded in before commit: the `drawValuePick` value-label loop is now capped at six rows so a future
+long/renamed selector label can't overprint the button hints (the sibling confirm screens already bound
+their text), and a test pins `valuePickerForCommand`'s documented "leaves `out` untouched on a no-picker
+command" contract. Committed `865b1ed`, pushed to main; flash to the test device pending its next
+reconnect (still unplugged, on the `09ddb6c` build plus the provisioned keys).
+
+## Update 2026-12-25 (cont.) — M5Stick surfaces unsolicited unit events (closes the last app-parity decode gap)
+
+With the requested-read decoders at full parity (the twelve `QtResponseDecoder` read handlers are all ported),
+the only decode paths the app had that the firmware lacked were the three **unsolicited pushes** the unit sends
+spontaneously and the apps show in their "unit events" feed: `VEHICLE_EVENT` (13), `REMOTE_LEARNT` (54) and
+`REMOTE_TEST_RECEIVED` (60). The M5 received these on its notify characteristic and silently discarded them. It
+now decodes each and, while connected and idle on the command menu, shows it briefly on the transient overlay —
+so, for example, the `REMOTE_LEARNT` confirmation is visible on the device during a remote-learn session instead
+of being lost.
+
+- The three opcodes were added to the firmware's `QtCommand` enum and `qtCommandFromCode()` recognition list.
+  They are **receive-only** — no new menu rows, nothing the user can send. `sendCommand()`'s response matching
+  is unchanged: a push arriving mid-command still falls through to its "skip and keep waiting" branch exactly as
+  it did while the code was unrecognized, and the auth handshake still ignores them (both verified in review).
+- A new non-blocking `BleClient::pollUnsolicited()` takes at most one queued notification and returns it only
+  when it is one of the three pushes (deleting the dequeued payload, same ownership discipline as
+  `sendCommand()`). `Ui::update()` calls it only on the command menu and only when no overlay is up, so an event
+  can't overwrite a Sent/Failed acknowledgment or interrupt a confirm / value-pick / send flow. Both run on the
+  same loop task, so the "between commands" contract holds and a push can never be stolen from a command that
+  needs it.
+- The decoders are byte-for-byte ports of `QtResponseDecoder`'s `decodeVehicleEvent` / `decodeRemoteLearnt` /
+  `decodeRemoteTestReceived`. `REMOTE_LEARNT`'s fob bytes are hex-dumped and labelled "(undecoded)" exactly as
+  the app does — no invented fob-id structure. Serial logs only the event code and payload length, never the
+  bytes (the fob serial is treated as the same class of identifier the MAC/PII redaction already covers). The
+  M5 keeps **no event history** (recorded in `ui.h`), unlike the phone/desktop apps — a transient overlay is the
+  deliberate choice on a three-button device.
+
+Verified: `pio test -e native` 163/163 across eight suites (new decoder cases cover each event source, the
+missing-byte "unknown"/"Door" fallbacks, the empty "Unable to decode" edge, the valet count both present and
+absent and independent of the press state, and the undecoded hex dump incl. "(no payload)"), and
+`pio run -e m5stick-c-plus` clean (flash 68.3%). A four-lens adversarial review
+(provenance / correctness-safety / integration-hygiene / tests) returned **clean on the first three**; its one
+finding was a test-hardening nit (pin that the valet count is appended independently of the press state), folded
+in before commit. Committed `b57643f`, pushed to main; flash pending the test device's next reconnect.
+
+With this, the firmware's decode surface matches the app's `QtResponseDecoder` dispatch in full — every read the
+app decodes and all three pushes it surfaces are now handled on the device. The reads that still render as hex
+(CAN filename/version, reset cause, IO protection, tilt) remain so by design: the app has no decoder for them
+either, so interpreting their bytes would be fabrication.
+
+## Update 2026-12-25 (cont.) — M5Stick marquee-scrolls the highlighted menu row (cut-off labels)
+
+User-reported usability issue: labels wider than their on-screen column were truncated on every row, so a
+category/operation name (~7 glyphs in the command menu) or a scanned-unit name (~8 glyphs in the scan list)
+could not be read in full on the device. The firmware now marquee-scrolls the **highlighted** row's label when
+it overflows; every other row, and every label that already fits, is unchanged (plain truncation, byte-for-byte
+as before).
+
+- The scroll math is a new pure, framework-free, host-tested function `karr::marqueeSlice()` (src/marquee.h/.cpp):
+  it holds the label at the start for 900 ms, then advances one glyph every step, wrapping around a 3-space gap so
+  it loops continuously. It returns **at most `maxChars` glyphs**, so it can never overrun the label column into
+  the warning triangle (`drawTextAt` does not clip). Guards cover `maxChars==0`, a label that fits (returned
+  unchanged), `stepMs==0` and `gap==0` without dividing by zero or reading out of bounds.
+- `ui.cpp` owns the animation clock in a thin `rowLabel()` helper — it scrolls only the selected overflowing row
+  and otherwise falls back to the previous `fitText()` path — wired into both list renderers (`drawMenuRow`,
+  `drawScanRow`). The step (400 ms) is a 2× multiple of the 200 ms render tick, so each glyph dwells evenly and a
+  late frame cannot skip a step. `Ui::update()` clears the remembered label on any screen change, so returning to
+  a menu restarts the highlighted row's scroll from the beginning rather than resuming mid-word.
+- Animation is free: the device already re-renders every 200 ms on all non-logo screens, so the marquee adds no
+  extra wake-ups or battery cost — it only changes what those existing frames draw. Nothing in the
+  BLE / auth / protocol / sendCommand path is touched.
+
+Verified: `pio test -e native` 174/174 across nine suites (11 marquee cases: fit / exact-width / hold /
+sub-step-dwell / one-step / wrap-with-gap / full-loop and the three guard cases), and
+`pio run -e m5stick-c-plus` clean (flash 68.4%). A four-lens adversarial Opus review (pure-function correctness,
+ui integration, the screen-change reset, regression/overrun safety) returned **no blocker/high/medium findings —
+"ship it"**; its one test nit (the sub-step-dwell vector) was folded in before commit. Committed `a39efe6`, pushed
+to main; flash pending the test device's next reconnect.
+
+## Update 2026-12-25 (cont.) — M5Stick verifies a mode change with a follow-up READ_MODE (stale-mode correctness)
+
+A verified multi-surface gap sweep (3 Sonnet finders → Opus adjudication) run after the decode surface reached
+parity found that the protocol/decode surface is exhausted but **non-protocol** work remains; its highest-value
+item was a real correctness bug on the M5. The firmware set its menu-header mode (`g_readyMode`) exactly once, at
+auth, and never updated it, and a mutating command — CHANGE_MODE included — showed a bare "Sent" with no
+verification. So a silently-rejected or no-op mode change still read as success, and even an explicit Status > Mode
+read left the header stale. The apps (`DeviceOperationExecutor` / `BleModeChangeExchange.changeAndConfirm`) instead
+read the mode back after a CHANGE_MODE and report the change confirmed only on a match.
+
+The firmware now ports that behavior:
+
+- After a CHANGE_MODE ack, `verifyModeChange()` issues a follow-up READ_MODE, compares the observed mode to the
+  requested one, and shows **"Now &lt;MODE&gt;"** on a match (green) or **"Got &lt;X&gt; not &lt;Y&gt;"** on a mismatch (the
+  change is reported not-confirmed). A missing mode byte or a READ_MODE that doesn't return is likewise reported
+  not-confirmed, and — exactly like the apps — the CHANGE_MODE is **never repeated**. A link drop during the
+  read-back routes to the same `handleUnpromptedDisconnect()` path a mid-command drop on the primary send already
+  uses. Either way `g_readyMode` is refreshed to the unit's real mode, and an explicit Status > Mode read now
+  refreshes the header too (both were previously stale-until-reconnect).
+- `classifyModeChange()` (new framework-free `mode_change.{h,cpp}`) is the pure, host-tested 4-way outcome
+  classifier (Confirmed / Mismatch / NoModeByte / Unverified); 5 Unity cases.
+- `sendCommand()` gained an `acceptGenericAck` flag (default true, so every existing caller is byte-identical).
+  The read-back passes **false**, so a bare ACK_OK is skipped and the loop waits for the real READ_MODE data frame
+  — a 1:1 port of `changeAndConfirm`'s `acceptedCodes = {command, AckError}`. Without it, a unit that acks before
+  (or instead of) its data frame would make a genuinely successful change look like a no-mode-byte failure with a
+  stale header — the exact symptom this fix targets.
+
+The mode is the low 3 bits of READ_MODE `payload[0]` (`modeFromStatusByte` masks the armed bits, same as
+`decodeModeResponse`); each CHANGE_MODE row's payload byte is the target mode code. Nothing in the auth/handshake
+path is touched. Verified: `pio test -e native` 179/179, `pio run -e m5stick-c-plus` clean (flash 68.5%). A
+six-lens adversarial Opus review (provenance, the second blocking send's lock/re-entrancy/queue safety, the
+disconnect routing, the header-semantics change, regression, tests) refuted every speculative concern against the
+code and found exactly one real fail-safe fidelity gap — the generic-ack acceptance above — which was folded in
+before commit. Committed `b83bc3b`, pushed to main; flash pending the test device's next reconnect.
+
+## Update 2026-12-25 (cont.) — M5Stick expires stale scan/sweep candidates (10s freshness)
+
+Same verified gap sweep, next item (MEDIUM). The M5's scan-candidate map (`g_candidates` in ble_client.cpp)
+was never pruned for staleness. A unit that left range stayed in the scan list with a frozen RSSI, and the
+auto-sweep kept it as an eligible target, spending a full connect-timeout retrying a departed unit every
+cooldown for the rest of the sweep. The apps already prune via a shared `DiscoveryFreshness` window
+(MAX_AGE_MILLIS = 10_000) + `pruneStaleDevices`.
+
+Ported to the firmware:
+
+- Each `BleCandidate` carries a `lastSeenMs` timestamp, stamped `= millis()` on every advertisement sighting
+  (both the new-candidate and repeat-sighting branches of `ScanCallbacks::onResult()`, under
+  g_candidatesMutex), mirroring the app overwriting its device record's last-seen on each scan result.
+- `BleClient::candidates()` drops entries older than `kCandidateMaxAgeMs` (10_000 ms) before returning the
+  list. candidates() is the single access point for the map, so one prune covers **both** the scan list
+  (drawScanList's snapshot) and the auto-sweep (runSweepTick), and keeps the map bounded. A selected unit that
+  leaves range is dropped within ~10 s and the scan-list selection falls back to row 0 (bounds-safe).
+- `isCandidateStale()` (new framework-free candidate_freshness.{h,cpp}) is the pure, host-tested predicate:
+  `(now - lastSeen) >= maxAge`, unsigned and wraparound-safe. The `>=` boundary is an exact match for
+  `DiscoveryFreshness`, whose own unit test asserts a device is expired at exactly `lastSeen + MAX_AGE_MILLIS`.
+  6 Unity cases (fresh, zero-elapsed, boundary-exact-is-stale, just-over, and both millis()-wrap directions).
+
+Concurrency: the prune reads `now = millis()` **inside** g_candidatesMutex. onResult() stamps under the same
+mutex, so reading `now` inside the critical section guarantees `now` >= every stored stamp (off-wrap) and
+avoids the unsigned underflow that reading `now` before the lock would allow — a sighting firing in the gap
+could stamp `lastSeenMs > now` and wrongly prune a just-seen unit. This race was caught and fixed before the
+review. Verified: `pio test -e native` 185/185, `pio run -e m5stick-c-plus` clean (flash 68.5%). An adversarial
+Opus review (provenance, the mutex/now-inside-lock ordering, the erase-while-iterating prune, return-by-value
+aliasing, the sweep interaction, the selection-index regression) found no correctness or memory-safety defect
+and one real provenance off-by-one — the firmware's original strict `>` vs the app's `>=` — which was corrected
+(the operator, the comments, and the boundary test that had asserted the wrong side) before commit. Committed
+`e3f25e1`, pushed to main; flash pending the test device's next reconnect.
+
+## Update 2026-12-25 (cont.) — M5Stick in-flight feedback during a blocking send
+
+Same verified gap sweep, next item (LOW). handleSendCommand() calls the blocking sendCommand() (up to
+kCommandTimeoutMs, and twice back-to-back for a CHANGE_MODE via verifyModeChange's read-back) with no update()
+tick in between, so the display sat frozen for the whole send. Worse, a BtnPWR click made during the block is
+latched by the AXP192 PMIC independently of M5.update()'s polling cadence, so it fired an unintended "back" on
+the next tick — and update()'s PWR handling is not gated by the post-send ack overlay, so even showing the
+"Sent"/"Failed" ack would not absorb it. The apps/Auto show in-flight feedback; PLAN.md section 9 planned a
+Sending→Response state that was never built.
+
+- `drawWorking(header, action, detail)` draws a transient "Sending &lt;label>" / "Verifying change" screen
+  **synchronously** (canvas + pushSprite) right before each blocking send — the same contract drawStatus() already
+  uses for the blocking connect (no update() tick runs during a blocking BLE call, so the screen must push
+  itself). The next render overwrites it (forceRenderNow is already set at every send site), so it is purely
+  transient with no stuck frame.
+- `drainLatchedButtonsAfterBlockingSend()` = one M5.update() after each blocking send, to read-and-clear the
+  AXP192's latched PWR short-click so it cannot fire on the next tick. A BtnA/BtnB press fully within the block
+  needs no drain (plain GPIO, no PMIC latch — M5.update() never ran during the block to see it, so it is
+  harmlessly lost); a still-held press is left alone and registers normally on release. The auto-sweep's own
+  blocking send is deliberately **not** drained — there a mid-send PWR click is the intended "stop the sweep"
+  gesture (attemptSweepCandidate).
+
+Additive only (42 insertions, 0 deletions in ui.cpp); nothing in auth/handshake/sendCommand/transport/protocol
+touched. Verified: `pio test -e native` 185/185 (ui.cpp is hardware-only, outside the native build set),
+`pio run -e m5stick-c-plus` clean (flash 68.5%). An adversarial Opus review traced the vendored M5Unified 0.3.0
+source line-by-line to confirm the drain's mechanism: M5.update() derives BtnPWR from the AXP192 PEK (throttled at
+4 ms), and the PEK read at IRQ reg 0x46 write-1-clears the latch — so one M5.update() provably consumes a completed
+PWR click (any human click spans ≫ 4 ms) and the next tick's poll returns 0, no misfire. The review found no
+correctness or regression defect; its one cosmetic nit (the read-back screen's header) was folded in before
+commit. The empirical no-misfire behavior still wants an on-device check at the next COM8 reflash (the device is
+unplugged this session), but the mechanism is source-verified, so it ships build-verified. Committed `8387b0c`,
+pushed to main.
+
+## Update 2026-12-25 (cont.) — Android map persists sightings after a mid-session location grant (field-reported pin loss)
+
+Field report: the user scanned their own and a neighbour's unit, kept scanning while walking out of range, and the
+pins vanished from the phone map. Root-caused to the map's persistence path, **not** to scan-list staleness (the
+live list's 10s `DiscoveryFreshness` prune never reaches the map layer). Map history has two independent location
+consumers: the Map screen's own tracker, which draws the live pins, and an app-level recorder in `KarrKeyApp` that
+writes every sighting to the encrypted map-history store during ANY scan on ANY tab. The recorder's tracker was
+started by a one-shot `DisposableEffect(context)` that checked `hasForegroundLocationPermission()` exactly once at
+first composition, keyed on the stable Activity context. So a location permission granted AFTER launch — via the
+Map's "Enable location" button, or an "Only this time" grant Android drops between sessions — never started the
+recorder's tracker. With `recorderLocation` null, every sighting was discarded at `recorderLocation ?:
+return@collect` and nothing was persisted, while the Map screen's own tracker still drew live pins. Those unsaved
+pins then disappeared on the next Map rebuild (tab switch, rotation, process death) — exactly the reported symptom.
+The Android Auto map (loads stored history once) and the desktop map (shows only stored/imported history) do not
+have this fault.
+
+- **Persistence fix (`76fb478`):** the recorder re-checks `hasForegroundLocationPermission()` on each `ON_RESUME`
+  (every real grant path — the system permission dialog and a trip to Settings both resume the activity) via a
+  `LifecycleEventObserver`, and keys the tracker's `DisposableEffect` on the result, so a grant at any time starts
+  recording and a revoke stops it. No behaviour change when permission is already held at launch.
+- **Live-tracker follow-up (`1203ba7`):** the Map screen's own tracker (blue dot + live pins) had the identical
+  one-shot pattern — `locationGranted` was set only at first composition and in the in-app button callback, so a
+  Settings grant did not light it up until a rebuild. The same `ON_RESUME` re-check was applied for parity; its
+  `DisposableEffect(locationGranted)` already gated start/stop, so no other change.
+
+An adversarial Opus review of the persistence fix returned SAFE TO COMMIT: the `ON_RESUME` re-check fires on every
+realistic grant path (the permission dialog and Settings both resume the activity; only developer `adb pm grant`
+avoids a resume); `mutableStateOf`'s structural-equality write-coalescing plus the effect's key-change gating mean
+no stop/start thrash while permission stays granted; `start()`/`stop()` pair correctly across flips and
+`removeUpdates` on a never-started tracker is a documented no-op; the already-granted-at-launch path is unchanged;
+all `recorderLocation`/`locationGranted` reads and writes are main-thread, so the recorder coroutine sees no race.
+It rated the secondary "reload race" (a live sighting arriving during the Map's slow decrypt-on-open load being
+clobbered by `history = loaded` / `estimates = emptyList()`) a transient, self-healing display gap — the data is
+already on disk and reappears on the next sighting or rebuild — so a low-priority, pre-existing, separate issue,
+not bundled here. Verified: `:android:app:testDebugUnitTest` + `:android:app:assembleDebug` BUILD SUCCESSFUL on
+both commits. Both pushed to main.
+
+## Update 2026-12-25 (cont.) — Android Auto toasts a learned remote (REMOTE_LEARNT parity with phone/desktop)
+
+The verified non-protocol queue's remaining shippable Auto item (gap 5 from the 2026-12-25 hunt; gap 4, long-read
+truncation, stays DHU-gated — it cannot be confirmed without a head unit here). The phone and desktop already
+collect the unit's unsolicited event stream (`vehicleEvents`) into a scrolling log; the Android Auto car session
+subscribed to none of it, so a remote learned while connected over Android Auto was silent. Added a
+REMOTE_LEARNT-only surface:
+
+- Shared `remoteLearntEvents(notifications)` + `parseRemoteLearnt(frame)` in `VehicleEventObserver.kt` — emit only
+  the REMOTE_LEARNT (54) push, rejecting the VEHICLE_EVENT (13) and REMOTE_TEST_RECEIVED (60) pushes that
+  `vehicleEvents` surfaces, plus the REMOTE_LEARN (53) request and REMOTE_LEARN_TIMEOUT (55) response. A dedicated
+  filter (not the full feed) so the car shows only a deliberate, rare pairing event, not a driving-distraction
+  stream. `parseRemoteLearnt` and `parseVehicleEvent` now share one `parsePushFrame` body so the two can't drift.
+- `KarrCarSession` collects `remoteLearntEvents(bleController.notifications)` under `repeatOnLifecycle(STARTED)` and
+  shows a fixed "A remote was learned" `CarToast` per event. Receive-only: the broadcast notifications SharedFlow is
+  observed alongside the command exchange, which never consumes these frames, so sends and auth are provably
+  unchanged. The fixed string avoids surfacing the push's undecoded raw payload (a possible fob identifier). STARTED
+  gating means it never toasts over another car app; the flow's replay is 0, so a STARTED restart never re-shows a
+  past learn.
+
+An adversarial Opus review returned SAFE TO COMMIT across filter correctness, protocol-code fidelity (no
+53/54/55/60 off-by-one), SharedFlow back-pressure (not a real risk — the collector's per-frame cost equals the
+command exchange's and both drain on Main, matching the already-shipped phone/desktop collectors), lifecycle (no
+leak, no duplicate toast), spurious-fire paths (none — only a valid checksummed command-54 frame decodes), and PII
+(the raw payload is computed then discarded, never toasted). Its one actionable nit — the two parse bodies were
+duplicated — was folded in as `parsePushFrame`; the rest (debounce, ignored record, empty-payload test) it judged
+acceptable. Verified: `:shared:transport:test` + `:android:auto:testDebugUnitTest` + `:android:auto:assembleDebug`
+BUILD SUCCESSFUL (new filter tests green, car module recompiles). Committed `eb4e840`, pushed to main. With this,
+**every shippable item on the 2026-12-25 non-protocol M5/Auto queue is done; only the DHU-gated Auto long-read
+truncation remains unverifiable without a head unit here.**
+
+## Update 2026-12-25 (cont.) — Live-state command gating: arm commands disabled while the ignition is on
+
+New field finding (owner report on a real DR1 CAN unit, engine running; recorded in the evidence repo's
+`dr1_field_compatibility.md`): the unit refuses `LOCK_DOORS` arming while the ignition is on — it will not arm a
+running vehicle. The 2026-08-17 field pass was captured ignition-off, so this is the first engine-running
+observation; a full engine-running accept/reject pass remains a tracked capture item (only arming is characterized
+so far).
+
+Acted on it with a PROACTIVE live-state gate. The app already reads the unit's live state (the 10 s `READ_STATE`
+poll feeds `LiveUnitStatus`: ignition/doors/hood/trunk/battery) but only enforced an ignition precondition
+*reactively* — the installer immobilizer-output test's send-time `RecoveredActionPreflight.IGNITION_OFF`, a
+`READ_STATE` round-trip that denies after the tap — wired to one op. The proactive gate surfaces the precondition
+before the tap:
+
+- New shared `RecoveredStatePrecondition.IGNITION_OFF` (protocol module) with `blockReason(LiveUnitStatus?)`: a pure
+  function returning a reason only when the live status positively reports ignition on; an unknown (null) ignition
+  never blocks, so it fails open to the unit's NAK. A new `statePrecondition` field on `RecoveredDeviceAction`
+  carries it.
+- Gated the vehicle-arming actions: `lock-arm` and the installer `test-lock` (the same `LOCK_DOORS[0]` arming packet
+  — they merge into one operation, so the gate follows the packet regardless of which role-binding `preferredBinding`
+  selects), `silent-lock`, and the immobilizer test (now proactively greyed in addition to its unchanged reactive
+  preflight). Disarm/unlock, mode returns, trunk, and every read — anything a driver might need with the engine
+  running — are deliberately NOT gated, so a running car can always be disarmed.
+- Fed `LiveUnitStatus` into the proactive gate on every interactive surface: phone + desktop `executionAccess` (a new
+  `stateBlocked` signal + a last-precedence block, below role/auth/model/mode) drives the list- and detail-Send
+  disable with a "Switch the ignition off first." reason (attached to the control's a11y `stateDescription`); and
+  Android Auto `CarOperationPolicy.blockingReason` (threaded the car session's polled `LiveUnitStatus`, held on
+  `CarCommandExecutor`) so the Auto row grey-out, confirm screen and send guard honor it too.
+- Scope is interactive-surface. The auto-connect sweep is NOT pre-gated (its per-unit poll is off and it reads no
+  state before sending), so a swept arm relies on the unit's NAK — the backstop everywhere. The user-facing string is
+  an app-side precaution making no cross-model protocol claim: only DR1 CAN is hardware-confirmed; the precaution is
+  applied across models because arming a running vehicle is never intended.
+
+A 3-lens adversarial Opus review (correctness/integration, safety/semantics, provenance/honesty/UX) ran before
+commit. It confirmed the core safety properties — disarm/unlock never gated; unknown/stale status can only ever
+wrongly block an *arm*, never a disarm; a state block returns before any operation-store record or mode hop — and
+surfaced fixes that were applied: (1) the `LOCK_DOORS[0]` arm operation merges the gated customer `lock-arm` with the
+installer `test-lock`, and `preferredBinding` resolves a dealer/installer-only session to the (previously ungated)
+`test-lock` — closed by gating `test-lock` too, with an installer-session regression test; (2) reworded the reason
+from a unit-behavior assertion to an app-side instruction (honesty rule — only DR1 confirmed); (3) replaced a
+fragile reason-string comparison with a typed `stateBlocked` signal on the access object; (4) hardened `execute()`
+so a pure state block never triggers a mode-change hop for a command it will then refuse; (5) attached the reason to
+the disabled Send button's a11y semantics; (6) extended the gate to Android Auto so `CarOperationPolicy` can't drift
+from the phone's `executionAccess`. The sweep scope was reviewed and judged safe (no retry storm, no false success,
+not left armed) and documented as interactive-only rather than claimed universal. Verified: `:shared:protocol:test`
+(184) + `:android:app:testDebugUnitTest` (109) + `:android:app:assembleDebug` + `:android:auto:testDebugUnitTest`
+(76) + `:desktop:app:test` (58) all BUILD SUCCESSFUL. Pushed to main.
+
+## Update 2026-12-25 (cont.) — Two verified quick wins: bump-test "Stop" + LEARN_DOORS gate inversion
+
+Both recovered from the installer app and verified against its decompiled source (a Sonnet investigation plus an
+adversarial Opus cross-check, each high-confidence with exact citations into `FRMSWTBLEInstaller.decompiled.cs`), then
+an independent Opus review of the built diff. One reviewer disagreement on a single selector was adjudicated against
+the source (below) rather than taken on either reviewer's word.
+
+**Bump-test "Stop" (BUMP_TEST / opcode 48, payload [0]).** We modeled only payload [1] (start). The installer sends
+[1] on entering the bump-test screen (and from the "Enable Shock Sensor (if not responding)" button) and [0] when
+backing out of that screen to CAN settings (installer :13161 / :16665). Added an installer-mode `bump-test-stop`
+action (payload [0], QT6 + DR1 CAN, Installer mode). The [0]=stop reading is an INFERENCE — the app never labels the
+byte and its only Bump_Test reply handler just logs "Bump_Test Changed", so the unit's behaviour is unobservable from
+the app; the action description says so and that it is untested on hardware. BUMP_TEST is now excluded from the
+auto-connect fleet sweep (both payloads): a per-unit interactive sensor self-test, and a blanket "stop", are not
+fleet actions — matching the existing LEARN_DOORS / SNOW_MODE exclusions. (A user whose stored sweep op was the
+bump-test start now falls back to read-state, which is harmless.)
+
+**LEARN_DOORS gate was inverted (opcode 43).** The four installer door-learn steps were gated to CAN-fitted units
+{QT6_CAN, DR1_CAN} on the assumption LEARN_DOORS is a CAN-bus command (Section B and `QtCommandProfile` both said so).
+The source shows the opposite: door-learn is a hardwired door-trigger learn that the installer's per-UnitId layout
+switch exposes on WIRED QT6 units and HIDES on CAN units (QTCAN→QT6_CAN and DRDEALER→DR1_CAN hide every learn button).
+Corrected to per-selector wired sets: selector 0 (learn-wired-doors) → {Blue, Green, Red}, shown only when
+ActiveLowDoors=On; selector 1 (learn-trunk) → {Blue, Red}, when ActiveLowTrunk=On; selector 3 (confirm-dome-light-fade)
+→ {Blue, Red}, the second step of the dome-fade flow; selector 4 (learn-arm-disarm) → {Blue} only. The command-profile
+layer was relabelled `CAN_BUS` → `CORE` (a wired door-trigger learn on the unit's own MCU; `DOOR_CHANGE` stays
+`CAN_BUS`). The automatic LEARN_DOORS [4] step the installer fires on "Next" for ALL models (no unit check) is a fixed
+wizard sequence, not a door-learn button, and is deliberately NOT exposed as a standalone CAN/DR1 operation — reproduce
+it only inside a faithful installer wizard if one is built.
+
+**Selector-4 Blue-only, adjudicated against source.** The built-diff reviewer flagged {Blue} as possibly too narrow
+(arguing Red supports arm/disarm) while the verification cross-check had concluded Blue-only; the reviewer explicitly
+could not verify trigger-type reachability per model. The source settles it: in `LoadSettings` the `ddltriggertype`
+picker is non-interactive for wired units (`IsVisible=false`, `IsEnabled=false`, installer :18013-18016) and its index
+is preset per model — Green=0, Blue=1, Red=2 (:18081-18087). `btnLearnArmDisarm.IsVisible=true` occurs at exactly one
+site (:18699), inside the `SelectedIndex==1` branch only. Red is locked at index 2 (its ==2 branch sets the button
+false) and Green at 0, so only Blue reaches selector 4. {Blue} is correct; the "in practice Blue only" description is
+accurate, not an overclaim.
+
+Verified: `:shared:protocol:test` (184) + `:android:app:testDebugUnitTest` (109) + `:android:app:assembleDebug` +
+`:android:auto:testDebugUnitTest` (76) + `:desktop:app:test` (58) all BUILD SUCCESSFUL (re-run independently of the
+builder). Pushed to main. The inline Section-B and gating-rationale notes above were corrected in the same change.
+
+M5 firmware (`command_menu.cpp`) is NOT updated: it has no stop-bump-test row and still marks "Bump test" sweepable
+(the apps now exclude it). A parity pass is queued for the next on-device flash — the device is currently unplugged.
+
+## Update 2026-12-25 (cont.) — Settings-write wizard: raw-baseline patch + re-read verify (the flagship)
+
+The WRITE_ALL_SETTINGS editor already shipped on phone and desktop; this hardens it into a safe wizard rather than a
+new feature. Grounded in a 3-agent decompile/source map (app write-flow, settings model, decompiled callers), designed
+around a table-free patch, implemented by one builder, then put through a 4-lens adversarial Opus review — all four
+lenses (patch byte-math, re-read/transport safety, Compose-state/regression, provenance/safety) returned **zero**
+findings after reading source and, in two cases, running the byte math.
+
+**The defect being fixed (confirmed in our code AND the decompiled apps).** The old write re-serialized the WHOLE
+edited form (`editedSettings.serialize(model)`). `serialize()` writes literal `0` to every offset the per-model layout
+does not understand and rewrites values that `parse()` clamped on read. On DR1 CAN that **clobbers bytes 8
+(CrashSensitivity), 9 (NoDealerLocks) and 15 (DomeLightFade) on every save, even an unchanged one**; GREEN/RED zero
+still more offsets. The decompiled **customer** app (QTAP) does exactly this zero-fill (`GetBytes` writes 0 at 8/9/15),
+which is what our Kotlin mirrors; the **installer** app does serialize those three, but with its own parser bugs
+(CrashSensitivity read from `data[7]`, `data[15]` never parsed), so no app is a clean source of truth for them. Neither
+app keeps a raw baseline, diffs, confirms, or re-reads to verify a settings write — our flow is now safer than both
+originals.
+
+**The fix — a raw-baseline patch needing no new per-model tables** (`QtUnitSettingsWrite.kt`, shared). We retain the
+raw READ_ALL_SETTINGS payload (`editableBaseline`), bound to the same BLE address as the parsed settings. The write
+payload is computed as: `before = seed.serialize(model)`, `after = edited.serialize(model)`, then every baseline byte
+is kept **except** the offsets where `before != after` (the bytes the edit actually changed), which take the edited
+value. Consequences, all covered by `QtUnitSettingsWritePatchTest`:
+- Unmodeled bytes (DR1 8/9/15) are **preserved** — `before`/`after` both hold the literal 0 there, so they never count
+  as "changed" and the real unit value survives.
+- Clamped/out-of-range bytes are **preserved** when their field is untouched (both sides clamp identically → no diff →
+  baseline byte kept), and only rewritten when the user edits that field.
+- An unchanged edit reproduces the baseline **byte-for-byte** → nothing is written (Send is disabled at 0 changed
+  offsets).
+- The payload grows past the baseline length only for QT6 BLUE's 23rd parking-light byte on a unit that returned 22
+  bytes, and only when that byte itself changed; trailing bytes the layout does not emit are kept.
+
+**Safety rails added (phone + desktop, mirrored; shared logic so they cannot drift).**
+- A visible **"This write has not been verified on hardware."** disclosure on the write-confirm dialog, alongside the
+  existing "overwrites ALL unit settings / physical effect not confirmed" text and a byte-offset change list.
+- **Block, do not auto-drive:** writing is disabled (with a reason shown) unless the unit is in **User or Valet mode**
+  and the model is one `writePatch` supports. New `USER_OR_VALET_MODE` requirement; checked at the editor gate **and**
+  re-checked at send time; the write never issues CHANGE_MODE itself (mirrors the customer app, which only exposes
+  Settings in User/Valet).
+- **Post-write re-read verification:** after the write ACK, one fresh READ_ALL_SETTINGS (same empty payload/codec as a
+  normal read, same-unit-address guarded before and after) is compared byte-for-byte to the bytes sent →
+  **Verified / Differs(offsets) / Unknown**. It **never retries** the destructive write; a failed/absent re-read fails
+  safe to Unknown; the message notes the unit may normalize values since the path is not hardware-verified.
+- The write stays **single-shot** and remains structurally **out of the auto-connect sweep and the raw console** (it is
+  an ad-hoc action, not a catalog operation). Baseline and verify are both bound to the live unit, so a snapshot read
+  from one unit can never be patched or verified against another.
+
+**Deliberate scope limits (not defects).** The baseline is the read that seeded the editor, not a second fresh read
+taken immediately before the write — the post-write verify is the safety net for any drift. Inhibits remain a separate
+manual editor, not coupled as an "only if changed" step of the settings write. A 22-byte QT6 BLUE unit now receives 22
+bytes (unless the parking-light byte changed), where the original always sent 23; whether such a unit accepts 22 is, like
+the rest of this path, untested on hardware. There is no Compose UI test harness in these modules, so the editor/dialog
+wiring is covered only indirectly (the shared patch/verify/gate logic is unit-tested).
+
+Verified: `:shared:protocol:test` (193) + `:android:app:testDebugUnitTest` (109) + `:android:app:assembleDebug` +
+`:android:auto:testDebugUnitTest` (76) + `:desktop:app:test` (58) all BUILD SUCCESSFUL. Firmware and Android Auto source
+are untouched.
+
+## Update 2026-12-25 (cont.) — Remote lifecycle: provenance, QT6-RED gating, sweep safety
+
+A 3-agent map (recover the remote flows from all three decompiled apps; map what our catalog already exposes;
+adversarially verify the attribution claims) established the true caller of every remote opcode first-hand, then one
+builder applied the corrections and an independent Opus pass reviewed the diff (clean on all of: attribution
+completeness, gating, sweep invariant, test non-vacuity, dead-code/fail-closed, the Auto send-gate, and provenance
+honesty). This is a correctness pass — every remote opcode was already decoded and exposed; only *who* calls it, *which
+unit* it is offered on, and *whether it belongs in the unattended sweep* were wrong.
+
+**Verified caller truth (opcode → the app(s) that actually send it, all QT6 RED only):**
+- `REMOTE_LEARN` (53, start [1]/stop [0]) — CUSTOMER (QTAP `btnLearnRemotes_Click`) and DEALER
+  (`UnitSettingsRefreshed.btnLearnRemotes_Clicked`). Shown only for QT6 RED (customer ProductCode contains `QTRED`;
+  dealer `UnitType.TypeEnum == 3`). The installer never sends it.
+- `CLEAR_REMOTES` (56, no payload) — DEALER only (`btnClearRemotes_Clicked`), QT6 RED, destructive.
+- `READ_REMOTES` (57) — INSTALLER only (`btnViewRemotes_Click` sends it; the 8×5-byte `RemoteModel` response parser is
+  installer-only). The customer app has neither a sender nor a parser; the dealer app never sends 57.
+- `REMOTE_TEST_MODE` (58, start [1]/stop [0]) — INSTALLER only (`btnTestRemotes_Click`), QT6 RED, ~42 s app-side window.
+- `REMOTE_LEARN_TIMEOUT` (55) and `REMOTE_DEBUG` (59) — enum-only in every app, never transmitted; correctly remain
+  unexposed as operations.
+
+**Corrections applied:**
+- `READ_REMOTES` was sourced `CUSTOMER_SOURCE` and gated to all four recovered QT6 models. Both were wrong: re-sourced
+  to `INSTALLER_SOURCE` (its only real caller/parser) and narrowed to QT6 RED. Its role floor therefore moves from
+  Dealer to Installer. It lives only under `installer.checks`.
+- `REMOTE_TEST_MODE` was sourced `DEALER_SOURCE` under `dealer.remotes`, but the dealer app never sends opcode 58 and it
+  had **no installer-surface home at all**. Re-homed to `installer.tests` with `INSTALLER_SOURCE`, QT6 RED.
+- `dealer.remotes` previously carried read + test + learn + clear (a shared six-op list). Trimmed to exactly what the
+  dealer app calls — learn start/stop and clear — with `DEALER_SOURCE`, QT6 RED. (The earlier "remote management is
+  installer-only" framing was **refuted**: learn and clear are genuine dealer operations; only read and test are
+  installer-only.)
+- Every remote operation (customer learn, dealer learn + clear, installer read + test) is now gated to `QT6_RED_ONLY`,
+  matching all three originals, which expose remote UI only on QT6 RED. On Android Auto the learn ops ride the customer
+  binding and the gate is enforced at send time (`CarCommandExecutor` returns `Blocked` on a non-RED unit), not merely
+  greyed out.
+- `REMOTE_LEARN`, `REMOTE_TEST_MODE` and `CLEAR_REMOTES` are excluded from the unattended auto-connect sweep (an
+  interactive learn/test window needs someone pressing a fob; a clear erases every paired fob) — joining the existing
+  bump-test / door-learn / snow-mode exclusions. `READ_REMOTES` stays in the sweep (a plain read). The
+  destructive-sweep-confirm set correctly drops `clear-remotes`.
+
+**User-facing consequence (flagged):** these ops no longer appear on a DR1 (or any non-RED) unit. This is grounded — no
+original app offers RF-remote functions outside QT6 RED, and the DR1 has no confirmed RF-remote support
+(dr1_field_compatibility.md). It is trivially reversible (widen the gate) if a hardware capture later shows a DR1 does
+respond. No decode or opcode was removed; only the surfacing was corrected.
+
+Also corrected the stale inline claims this surfaced: the "parse sites in QTAP" list no longer includes `Read_Remotes`
+(its parser is the installer's `RemoteModel`), the REMOTE_TEST_MODE promotable/caveat notes now read installer-only, and
+`DEVELOPMENT.md` + `HARDWARE_CAPTURE_PLAN.md` now say READ_REMOTES is QT6 RED / installer-access.
+
+Verified: `:shared:protocol:test` (194) + `:android:app:testDebugUnitTest` (109) + `:android:app:assembleDebug` +
+`:android:auto:testDebugUnitTest` (76) + `:desktop:app:test` (58) all BUILD SUCCESSFUL. Firmware untouched; no Android
+Auto source change was needed (the existing policy honors the model gate).
+
+## Update 2026-12-26 — Recovered install-finish & door-learn flows (structure, guards, build decisions)
+
+After the remote lifecycle and the settings-write wizard landed, a fresh decompile-grounded re-map (one agent to
+investigate, an independent adversarial pass to verify) asked whether any remaining *flow* — a multi-step original-app
+sequence, not a single opcode — is still a shippable gap. The decode/opcode surface was already exhausted; this looked
+only at STRUCTURE (the user's standing complaint that recovered sequences are flattened into out-of-order buttons). The
+result was one small shippable prompt (now shipped) and a set of larger flows deliberately left unbuilt. All cites below
+are first-hand against the installer 1.39 managed decompile (`FRMSWTBLEInstaller`), regeneratable from the committed
+APKs via `managed-decompile/extract_managed.py`. Recorded here so the recovered structure and the decisions survive the
+temporary scratchpad decompile.
+
+**Door-learn wire warnings — SHIPPED (app commit c972a95).** The original's door-learn is not a wizard: it is the four
+`LEARN_DOORS` selectors we already expose (0 wired doors / 1 trunk / 3 dome-light-fade confirm / 4 arm-disarm learn) plus
+two warnings the button handlers raise before sending. `btnLearnDoor` (`:16226`) does
+`DisplayAlert("Warning", "Learning Doors Requires the door wire to be connected. Continue?", "Yes", "No")`;
+`btnLearnTrunk_Click` (`:19321`) asks the trunk equivalent. Our two ops sent with no confirmation at all. Added a
+per-operation `confirmationPrompt` on `RecoveredDeviceAction` carrying each string verbatim; `requiresSendConfirmation`
+derives from it (so it cannot drift from the classification); the shared `ConfirmActionDialog` leads with the original
+question, then our command/layer detail. Selectors 3 and 4 send with no `DisplayAlert` in the original
+(`btnDomeLightOkay_Clicked` → `[3]`, `btnLearnArmDisarm_Click` → `[4]`), so they stay unprompted — no invented text. A
+fail-fast invariant now requires every binding of an operation to agree on the prompt, so the operation-level prompt and
+the per-binding gate can never diverge. Installer mode, wired QT6 only; stays out of the sweep and not surfaced in
+Android Auto (customer-binding ops only).
+
+**Install-finish — recovered in full, deliberately NOT built.** `btnFinish_Click` (`:18991`–`:19049`) is the installer's
+end-of-fitment sequence:
+- *Guard — ignition off:* refuses while `lblIgnitionFinal.Text == "On (switch off to finish fitment)"` ("Please switch
+  off the ignition before finishing the installation.").
+- *Guard — connected:* refuses while the link is reconnecting.
+- *Model tweak:* for CAN/Green units a dealer-arm-type index of 1 sets `validationConditions.IgnoreDoors`.
+- *Guard — all tests passed:* `if (!validationConditions.Finished())` it refuses and names the missing tests via
+  `GetMissing()`.
+- *Writes:* `install`/`replace` → `Send(Write_Vin, UTF8(vehicleVin.ToUpper()))`; `repair` → requires a fault reason
+  (`ddlFault`) then `Send(Write_all_settings, AlarmSettings.GetBytes())`.
+- *Mode + verify:* then `CheckMode()` (async) does `if (currentmode != EnumQTMode.Dealer) Send(Change_Mode, { 1 })` and
+  re-reads, resending until the unit reports Dealer.
+
+CORRECTION to an earlier assumption: install-finish ends in **Dealer** mode, not User. `Change_Mode { 1 }` is Dealer
+(`KarrDeviceMode.DEALER.code == 1`; `{ 2 }` is User, used on the service-return path at `:14865`). *Why not built:* it
+chains three destructive, never-hardware-tested writes (`Write_Vin` + `Write_all_settings` + `Change_Mode`); a faithful
+version depends on the installer's full physical test checklist (`validationConditions.Finished()`), and a version that
+dropped that guard would be *less* safe than the original; and the real close also waits on a Webhouse server response
+before `Disconnect_BT`. The component ops already exist individually (`WRITE_VIN` is raw-console-only, settings go
+through the write wizard, the mode switches are their own operations) — only the guarded sequence is unbuilt, by choice.
+It needs dealer/installer keys, the server, and a real unit to attempt responsibly.
+
+**Auto-reset on a fresh install — recovered, deliberately NOT copied.** `DefaultResetCheck` (`:17765`): on an `install`
+job where `TransparentData.InstallResetCheck` is still false, it auto-sends `Reset_to_default`; otherwise it reads all
+settings. Our catalog keeps `reset-to-default` a manual, confirmed installer operation and never auto-fires it —
+recovering a destructive auto-step is not a reason to reproduce it.
+
+**RESET_TO_DEFAULT in the unattended sweep is intentional, not a bug.** `reset-to-default` is a confirmed member of the
+auto-connect sweep's arm-time-confirm set (`{reset-to-default, lock-doors-00, silent-lock-00, clear-violations}`, pinned
+by `autoConnectSweepConfirmsDestructiveOrArmingOperationsAtArmTime`). `CLEAR_REMOTES` is *excluded* from the sweep not
+for raw destructiveness but as part of the RF-remote family (interactive / RED-only / erases paired fobs); the factory
+reset is treated like every other destructive installer/arming op — permitted in a fleet sweep but gated behind an
+explicit arm-time confirmation. The asymmetry is principled and left as-is; do not reclassify it without cause.
+
+**Session-end remote stop (app commit 3e1ae70).** Separately, dismissing the remote learn/test listening panel now
+sends the matching `REMOTE_LEARN`/`REMOTE_TEST_MODE` stop (payload 0) so a unit is not left in learn/test mode, and
+records it in the operation history (navigate-away and disconnect are left to the unit's own timeout, by design).
+
+**Net:** the safe, valuable, provenance-clean command-flow frontier is exhausted. The remaining flow work (install-finish,
+the installer physical-test checklist, the dealer sale / BCA / return sequences) is gated on dealer/installer keys, the
+Webhouse server, or a real unit, or was judged too destructive to reproduce without hardware to verify against.
+Single-command decode/opcode parity remains complete.
+
+Verified: door-learn change built, adversarially reviewed (SHIP; the one latent binding-divergence nit folded in as the
+invariant), and shipped (c972a95). `:shared:protocol:test` (195) + `:shared:transport:test` (93) +
+`:shared:persistence:test` (45) + `:android:app:testDebugUnitTest` (109) + `:android:app:assembleDebug` +
+`:android:auto:testDebugUnitTest` (76) + `:desktop:app:test` (58) all BUILD SUCCESSFUL. Firmware untouched.
