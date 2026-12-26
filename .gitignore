@@ -1,0 +1,10 @@
+# Reconstructed managed-code output from managed-decompile/extract_managed.py.
+# These are decompiled binaries and source: research output, NEVER build input,
+# and they carry credential-like constants including the app-embedded AES key.
+# They must never be committed. See managed-decompile/README.md and the repo
+# "Handling" policy in README.md.
+managed-decompile/_out/
+*.dll
+*.decompiled.cs
+cs_*/
+dlls_*/
