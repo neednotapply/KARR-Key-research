@@ -116,3 +116,24 @@ SET_SECURE_KEY (0x4E), and the CAN file-transfer commands (0x06–0x08, 0x16).
 CHECK_CAN_ERRORS (0x2A), LEARN_DOORS (0x2B), DOOR_CHANGE (0x33), BUS_STATE (0x34),
 CAN_FILE_DELETE (0x4A), CAN_LEARN_MODE (0x15), and the entire **RF remotes**, **GM-LAN**,
 **PIC2 / 2nd MCU**, **Bootloader**, and **Protocol / response** groups.
+
+## Engine-running (ignition-on) behavior — 2026-12-25 (owner field report)
+
+The 2026-08-17 pass above was captured with the **ignition off** (READ_STATE reported ignition off),
+so none of it characterizes ignition-on behavior. Capture-plan step 3 (an engine-running pass) was
+never completed. Owner field report, engine running:
+
+- **Lock & arm (`LOCK_DOORS` arming) is refused while the engine is running.** The unit will not arm a
+  running vehicle — consistent with arming being a park-and-secure action. The exact rejection channel
+  (NAK code vs silent, as the lock variants already go silent ignition-off per the "No response"
+  section) was not recorded; the observed effect is that the arm does not take.
+
+**Implication, now shipped in the app:** the KARR Key client gates the vehicle-arming actions
+(`LOCK_DOORS` arm and `SILENT_LOCK` arm) on **ignition-off** *proactively* — the control is disabled
+with a reason the moment the live-status poll reports ignition on — rather than only surfacing the
+refusal reactively after a send. See `RecoveredStatePrecondition.IGNITION_OFF`. This is applied across
+models as a safety precondition (arming a running vehicle is never intended); only the DR1 CAN behavior
+is hardware-confirmed.
+
+**Still open:** a full engine-running accept/reject pass (which other commands change behavior with the
+engine running) remains a tracked capture item — only arming is characterized so far.
